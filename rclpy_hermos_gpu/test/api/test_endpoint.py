@@ -1,7 +1,6 @@
 """Tensor publication, deferred mapping and descriptor ownership contracts."""
 
 from types import SimpleNamespace
-from contextlib import contextmanager
 
 import pytest
 
@@ -11,24 +10,52 @@ from rclpy_hermos_gpu.endpoint.subscription import TensorSubscription
 from rclpy_hermos_gpu.tensor.loan import TensorLoan
 
 
-def test_prepared_generation_is_not_cancelled_when_descriptor_borrow_fails(registered_runtime):
+def test_prepared_descriptor_is_published_in_one_native_call(registered_runtime):
     events = []
+    descriptor = {'core': {'uid': 123}, 'shape': [2, 3]}
+    publisher = TensorPublisher(SimpleNamespace(id=1),
+                                SimpleNamespace(_lifecycle_lock=registered_runtime._lock,
+                                                _gpu_publishers=set()),
+                                gpu_runtime=registered_runtime)
+    publisher._typed = SimpleNamespace(
+        _publish_fields=lambda value: events.append(('metadata', value)))
+    native = SimpleNamespace(prepare=lambda: events.append('prepare') or descriptor,
+                             cancel=lambda: events.append('cancel'))
+    with TensorLoan(publisher, native, None) as loan:
+        publisher.publish(loan)
+        assert loan._terminal
+    assert events == ['prepare', ('metadata', descriptor)]
 
-    def borrow():
-        events.append('metadata-borrow')
-        raise RuntimeError('metadata borrow failed')
+
+@pytest.mark.parametrize('failure', ['borrow', 'fill', 'publish', 'busy'])
+def test_prepared_generation_is_not_cancelled_when_descriptor_batch_fails(
+        registered_runtime, failure):
+    events = []
+    error = (ResourceBusy('descriptor worker busy') if failure == 'busy'
+             else RuntimeError(f'metadata {failure} failed'))
+
+    def publish_fields(descriptor):
+        events.append('metadata-batch')
+        raise error
 
     publisher = TensorPublisher(
-        SimpleNamespace(id=1, borrow_message=borrow, close=lambda: None),
+        SimpleNamespace(id=1, close=lambda: None),
         SimpleNamespace(_lifecycle_lock=registered_runtime._lock, _gpu_publishers=set()), gpu_runtime=registered_runtime)
+    publisher._typed = SimpleNamespace(_publish_fields=publish_fields)
     native = SimpleNamespace(prepare=lambda: events.append('prepare') or {},
                              cancel=lambda: events.append('cancel'))
     with TensorLoan(publisher, native, None) as loan:
-        with pytest.raises(RuntimeError, match='metadata borrow failed'):
+        with pytest.raises(RuntimeError) as exc:
             publisher.publish(loan)
+        if failure == 'busy':
+            assert type(exc.value) is RuntimeError
+            assert 'terminal' in str(exc.value)
+            assert exc.value.__cause__ is error
+        else:
+            assert exc.value is error
         with pytest.raises(RuntimeError, match='terminal'):
             publisher.publish(loan)
-    assert events == ['prepare', 'metadata-borrow']
+    assert events == ['prepare', 'metadata-batch']
 
 
 def test_live_writable_alias_rejection_keeps_loan_retryable(registered_runtime):
@@ -45,48 +72,6 @@ def test_live_writable_alias_rejection_keeps_loan_retryable(registered_runtime):
         publisher.publish(loan)
     assert not loan._terminal
     loan.cancel()
-
-
-@pytest.mark.parametrize('failure', ['fill', 'publish'])
-def test_prepared_generation_survives_descriptor_fill_or_publish_failure(
-        registered_runtime, monkeypatch, failure):
-    from rclpy_hermos_gpu.endpoint import publisher as publisher_module
-
-    events = []
-
-    @contextmanager
-    def borrow():
-        events.append('metadata-borrow')
-        try:
-            yield object()
-        finally:
-            events.append('metadata-cleanup')
-
-    def fill(message, descriptor):
-        events.append('fill')
-        if failure == 'fill':
-            raise RuntimeError('metadata fill failed')
-
-    def publish(message):
-        events.append('publish')
-        raise RuntimeError('metadata publish failed')
-
-    monkeypatch.setattr(publisher_module, 'fill_descriptor', fill)
-    publisher = TensorPublisher(SimpleNamespace(id=1),
-                                SimpleNamespace(_lifecycle_lock=registered_runtime._lock,
-                                                _gpu_publishers=set()),
-                                gpu_runtime=registered_runtime)
-    publisher._typed = SimpleNamespace(borrow_message=borrow, publish=publish)
-    native = SimpleNamespace(prepare=lambda: events.append('prepare') or {},
-                             cancel=lambda: events.append('cancel'))
-    with TensorLoan(publisher, native, None) as loan:
-        with pytest.raises(RuntimeError, match=f'metadata {failure} failed'):
-            publisher.publish(loan)
-        assert loan._terminal
-        with pytest.raises(RuntimeError, match='terminal'):
-            publisher.publish(loan)
-    assert events == ['prepare', 'metadata-borrow', 'fill'] + (
-        ['publish'] if failure == 'publish' else []) + ['metadata-cleanup']
 
 
 def test_endpoint_close_preserves_shared_mapper_until_runtime_shutdown(registered_runtime):

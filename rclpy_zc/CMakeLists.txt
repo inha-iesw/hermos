@@ -44,6 +44,7 @@ add_library(rclpy_hermos_core STATIC
   src/subscriber/queue.cpp
   src/subscriber/provenance.cpp
   src/types/root.cpp
+  src/types/publish_plan.cpp
   src/types/lease_root.cpp
   src/tensor/export.cpp
 )
@@ -87,6 +88,7 @@ pybind11_add_module(_native MODULE
   src/subscriber/bindings.cpp
   src/types/bindings.cpp
   src/types/bind_root.cpp
+  src/types/bind_publish_plan.cpp
   src/types/bind_lease_root.cpp
   src/tensor/bindings.cpp
 )
@@ -132,6 +134,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_type_native_abi test/types/test_native_abi.py TIMEOUT 60)
   ament_add_pytest_test(test_type_bindings test/types/test_bindings.py TIMEOUT 60
     APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/test")
+  ament_add_pytest_test(test_type_publish_plan test/types/test_publish_plan.py TIMEOUT 60)
   ament_add_pytest_test(test_type_lease_bindings test/types/test_lease_bindings.py TIMEOUT 60)
   ament_add_pytest_test(test_cpu_tensor test/tensor/test_cpu_tensor.py TIMEOUT 120)
   ament_add_pytest_test(test_cpu_tensor_readonly test/tensor/test_readonly.py TIMEOUT 120)

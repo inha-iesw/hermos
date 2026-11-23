@@ -3,7 +3,6 @@
 from rclpy_hermos import ResourceBusy
 from rclpy_hermos.types.publisher import TypedPublisher
 
-from .metadata import fill_descriptor
 from ..tensor.layout import torch_arguments, normalized_stream
 from ..tensor.loan import TensorLoan
 
@@ -43,9 +42,7 @@ class TensorPublisher:
             # not cancel or recycle that generation early.
             loan._terminal = True
             try:
-                with self._typed.borrow_message() as message:
-                    fill_descriptor(message, descriptor)
-                    self._typed.publish(message)
+                self._typed._publish_fields(descriptor)
             except ResourceBusy as error:
                 raise RuntimeError('GPU generation committed but descriptor publication '
                                    'was blocked. This loan is terminal') from error

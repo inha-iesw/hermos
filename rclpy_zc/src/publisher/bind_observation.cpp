@@ -50,7 +50,7 @@ void bind_observation(pybind11::module_ & module)
       FIELD(worker_tid); FIELD(borrow_tid); FIELD(resize_tid); FIELD(publish_tid);
       FIELD(cancel_tid); FIELD(destroy_tid); FIELD(borrow_entries); FIELD(borrow_complete);
       FIELD(resize_entries); FIELD(publish_complete); FIELD(cancel_complete);
-      FIELD(unpublished_destroy); FIELD(terminal_enqueues); FIELD(async_cancel_enqueues);
+      FIELD(submissions); FIELD(unpublished_destroy); FIELD(terminal_enqueues); FIELD(async_cancel_enqueues);
       FIELD(last_enqueue_tid); FIELD(terminal_tls); FIELD(borrow_tls); FIELD(data_address);
       FIELD(message_address); FIELD(backend_epoch); FIELD(filling_allocations);
       FIELD(worker_allocations); FIELD(shared_allocations); FIELD(injected_failures);

@@ -71,7 +71,7 @@ def test_cost_patches_preserve_prepare_commit_and_endpoint_identity(monkeypatch,
 @pytest.mark.parametrize('fail_buffer', [False, True])
 def test_real_message_keeps_owner_identity_and_releases_exports_before_cleanup(fail_buffer):
     from rclpy_hermos.types.publisher import TypedPublisher
-    from rclpy_hermos_gpu.endpoint import publisher
+    from rclpy_hermos_gpu.endpoint import metadata
 
     class Owner:
         publisher_id = 41
@@ -120,7 +120,7 @@ def test_real_message_keeps_owner_identity_and_releases_exports_before_cleanup(f
     def publish_message():
         with typed.borrow_message() as message:
             assert message._owner is owner
-            publisher.fill_descriptor(message, {'path': 'cuda-socket'})
+            metadata.fill_descriptor(message, {'path': 'cuda-socket'})
             assert message._owner is owner and owner.exports == 0
             typed.publish(message)
 

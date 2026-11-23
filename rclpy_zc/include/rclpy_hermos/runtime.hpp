@@ -16,6 +16,7 @@ namespace types
 {
 class RootOwner;
 struct TypeDescriptor;
+struct PublishPlan;
 }  // namespace types
 
 /** @brief Observable process-runtime lifecycle. */
@@ -149,6 +150,9 @@ private:
   std::shared_ptr<types::RootOwner> borrow_message(
     std::uintptr_t publisher_id, std::shared_ptr<const types::TypeDescriptor> descriptor,
     std::size_t max_storage_bytes);
+  void publish_fields(
+    std::uintptr_t publisher_id, const types::TypeDescriptor & descriptor,
+    std::size_t max_storage_bytes, const types::PublishPlan & plan);
   PublisherWorkerResult remove_publisher(std::uintptr_t publisher_id) noexcept;
 
   std::unique_ptr<Impl> impl_;
@@ -190,6 +194,22 @@ public:
    * @throws Any exception from native borrow or root accounting; the loan is rolled back.
    */
   std::shared_ptr<types::RootOwner> borrow_message();
+
+  /**
+   * @brief Return the immutable schema retained by this generated endpoint.
+   * @return Descriptor retaining its process-pinned provider operations.
+   * @throws std::logic_error for a legacy SharedBuffer endpoint.
+   */
+  const types::TypeDescriptor & typed_descriptor() const;
+
+  /**
+   * @brief Publish caller-prepared metadata in one worker command without exposing a loan.
+   * @param[in] plan Python-free metadata prepared for this endpoint's installed schema.
+   * @throws std::runtime_error when closed, busy or native publication fails.
+   * @throws Any validation or allocation error; unfinished metadata is cancelled on the worker.
+   */
+  void publish_fields(const types::PublishPlan & plan);
+
 
   /**
    * @brief Publish a Loan using this endpoint identity.

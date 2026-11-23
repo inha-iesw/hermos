@@ -29,6 +29,7 @@ enum class Event {kCreate, kBorrow, kResize, kBorrowed, kPublish, kPublished, kC
 // Fixed storage: recording and allocator callbacks must not allocate or log.
 struct Snapshot
 {
+  std::uint64_t submissions{};
   std::uint64_t worker_tid{}, borrow_tid{}, resize_tid{}, publish_tid{}, cancel_tid{},
     destroy_tid{};
   std::uint64_t borrow_entries{}, borrow_complete{}, resize_entries{}, publish_complete{};
@@ -49,6 +50,7 @@ void arm_failure(Stage stage, std::size_t ordinal);
 bool is_shared(std::uintptr_t address);
 void record(Event event, std::uintptr_t message = 0, std::uintptr_t data = 0) noexcept;
 void filling(bool active) noexcept;
+void submitted() noexcept;
 void enqueued(bool asynchronous) noexcept;
 void completed(bool published) noexcept;
 

@@ -1,3 +1,4 @@
+#include "types/bind_publish_plan.hpp"
 #include "rclpy_hermos/bindings.hpp"
 
 #include "rclpy_hermos/buffer_owner.hpp"
@@ -279,6 +280,11 @@ void bind_publisher(py::module_ & module)
   auto publisher = py::class_<PublisherHandle, std::shared_ptr<PublisherHandle>>(
     module, "PublisherHandle");
   bind_publisher_methods(publisher);
+  publisher.def("_publish_fields", [](PublisherHandle & handle, py::handle input) {
+      const auto plan = types::prepare_publish_fields(handle.typed_descriptor().ops->root, input);
+      py::gil_scoped_release release;
+      handle.publish_fields(plan);
+    });
   publisher.def("borrow_message", [](const std::shared_ptr<PublisherHandle> & handle) {
       py::gil_scoped_release release;
       return handle->borrow_message();

@@ -130,6 +130,8 @@ def factory(runtime, arguments, *, observer=None):
         fill_started = time.monotonic_ns()
         with endpoint.borrow_tensor((size,), torch.uint8, f'cuda:{runtime.device}', stream) as loan:
             tensor = loan.as_tensor()
+            if observer is not None:
+                fill_commands_started = time.monotonic_ns()
             with torch.cuda.stream(stream):
                 tensor.fill_(sequence % 251)
                 header = tensor[:8].view(torch.int64)
@@ -137,6 +139,8 @@ def factory(runtime, arguments, *, observer=None):
             # Both views own writable storage; public publish rejects surviving aliases.
             del header, tensor
             published = time.monotonic_ns()
+            if observer is not None:
+                observer.record_span('fill_and_alias_release', fill_commands_started, published)
             endpoint.publish(loan)
             returned = time.monotonic_ns()
         records.append([sequence, fill_started, published, returned])

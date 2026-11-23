@@ -178,6 +178,12 @@ void filling(const bool active) noexcept
   stage = active ? Stage::kFilling : Stage::kIdle;
 }
 
+void submitted() noexcept
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  if (enabled) {++counters.submissions;}
+}
+
 void enqueued(const bool asynchronous) noexcept
 {
   std::lock_guard<std::mutex> lock(mutex);

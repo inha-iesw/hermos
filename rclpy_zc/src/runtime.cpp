@@ -6,6 +6,7 @@
 #include "subscriber/native.hpp"
 #include "types/native_publisher.hpp"
 #include "types/root.hpp"
+#include "types/publish_plan.hpp"
 #include "rclpy_hermos/types/adapter.hpp"
 
 #include <mutex>
@@ -316,6 +317,24 @@ std::shared_ptr<types::RootOwner> RuntimeCore::borrow_message(
     *descriptor, max_storage_bytes);
 }
 
+void RuntimeCore::publish_fields(
+  const std::uintptr_t publisher_id, const types::TypeDescriptor & descriptor,
+  const std::size_t max_storage_bytes, const types::PublishPlan & plan)
+{
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (impl_->state != RuntimeState::kOpen || !impl_->worker) {
+    throw std::runtime_error("runtime is not open");
+  }
+  if (impl_->publisher_ids.count(publisher_id) == 0U) {
+    throw std::runtime_error("publisher is closed");
+  }
+  const auto result = types::publish_fields(
+    *impl_->worker, publisher_id, descriptor, max_storage_bytes, plan);
+  if (result.error != PublisherWorkerError::kNone) {
+    check_worker_result("typed publisher batch", result);
+  }
+}
+
 std::shared_ptr<SubscriptionHandle> RuntimeCore::create_subscription(
   const std::string & topic, const std::size_t depth,
   const std::size_t max_outstanding_leases, const std::size_t max_payload_bytes)
@@ -450,6 +469,19 @@ std::shared_ptr<types::RootOwner> PublisherHandle::borrow_message()
   if (!accepting_ || closed_) throw std::runtime_error("publisher is closing or closed");
   if (!typed_descriptor_) throw std::logic_error("SharedBuffer publisher requires borrow");
   return runtime_->borrow_message(publisher_id_, typed_descriptor_, max_payload_bytes_);
+}
+
+const types::TypeDescriptor & PublisherHandle::typed_descriptor() const
+{
+  if (!typed_descriptor_) throw std::logic_error("SharedBuffer publisher requires borrow");
+  return *typed_descriptor_;
+}
+
+void PublisherHandle::publish_fields(const types::PublishPlan & plan)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!accepting_ || closed_) throw std::runtime_error("publisher is closing or closed");
+  runtime_->publish_fields(publisher_id_, typed_descriptor(), max_payload_bytes_, plan);
 }
 
 PublisherWorkerResult PublisherHandle::close() noexcept

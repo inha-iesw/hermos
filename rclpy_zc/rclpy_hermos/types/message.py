@@ -25,8 +25,9 @@ class _Proxy:
     def _info(self):
         return self._owner.info(self._path, self._generation)
 
-    def _child(self, index):
-        info = self._info()
+    def _child(self, index, info=None):
+        if info is None:
+            info = self._info()
         path = (*self._path, index)
         generation = info['generation']
         child = self._owner.info(path, generation)
@@ -61,7 +62,7 @@ class Message(_Proxy):
             index = info['members'].index(name)
         except ValueError:
             raise AttributeError(name) from None
-        return self._child(index)
+        return self._child(index, info)
 
     def __setattr__(self, name, value):
         """Assign a scalar directly and freeze the root structure on success."""

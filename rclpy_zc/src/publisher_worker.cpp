@@ -37,7 +37,7 @@ void check_worker_result(const char * operation, const PublisherWorkerResult & r
 
 namespace
 {
-enum class Command {kAdd, kRemove, kBorrow, kBorrowRoot, kOperate, kPublish, kCancel, kStop};
+enum class Command {kAdd, kRemove, kBorrow, kBorrowRoot, kPublishRoot, kOperate, kPublish, kCancel, kStop};
 struct CommandSlot
 {
   Command command{Command::kStop};
@@ -47,6 +47,7 @@ struct CommandSlot
   std::unique_ptr<PublisherBackendFactory> factory;
   void (*operation)(void *){nullptr};
   void * argument{nullptr};
+  void (*fill)(void *, void *){nullptr};
 };
 struct Completion
 {
@@ -127,6 +128,21 @@ public:
     const auto completion = submit(state_lock, std::move(slot));
     return {completion.error, completion.root, completion.region.generation, completion.failure};
   }
+  PublisherWorkerResult publish_root(
+    const std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument)
+  {
+    std::lock_guard<std::mutex> api_lock(api_mutex_);
+    std::unique_lock<std::mutex> state_lock(state_mutex_);
+    if (stopped_) return error_result(PublisherWorkerError::kStopped);
+    if (active_) return error_result(PublisherWorkerError::kBusy);
+    if (!fill) return error_result(PublisherWorkerError::kOperationFailed);
+    CommandSlot slot{Command::kPublishRoot, publisher_id, 0U, 0U, nullptr,
+      nullptr, argument, fill};
+#ifdef BUILD_TESTING
+    observation::enqueued(false);
+#endif
+    return command_result(submit(state_lock, std::move(slot)));
+  }
   PublisherWorkerResult operate(
     const std::uintptr_t publisher_id, const std::uint64_t generation,
     void (*operation)(void *), void * argument)
@@ -193,6 +209,9 @@ private:
 
   Completion submit(std::unique_lock<std::mutex> & state_lock, CommandSlot slot)
   {
+#ifdef BUILD_TESTING
+    observation::submitted();
+#endif
     command_slot_ = std::move(slot);
     completion_ = Completion{};
     command_ready_ = true;
@@ -286,6 +305,30 @@ private:
           }
           completion.region.generation = next_generation_++;
           break;
+        case Command::kPublishRoot:
+          if (backend == publishers_.end()) {
+            return {PublisherWorkerError::kNotFound, {}, nullptr};
+          }
+          try {
+            auto * root = backend->second->borrow_root();
+            if (!root) {
+              backend->second->cancel();
+#ifdef BUILD_TESTING
+              observation::completed(false);
+#endif
+              return {PublisherWorkerError::kInvalidStorage, {}, nullptr};
+            }
+            slot.fill(root, slot.argument);
+          } catch (...) {
+            backend->second->cancel();
+#ifdef BUILD_TESTING
+            observation::completed(false);
+#endif
+            throw;
+          }
+          // NativeEndpoint::publish consumes its loan even when it reports a failure.
+          backend->second->publish();
+          break;
         case Command::kOperate:
           slot.operation(slot.argument);
           break;
@@ -345,9 +388,10 @@ private:
 #ifdef BUILD_TESTING
         if (
           completion.error == PublisherWorkerError::kNone &&
-          (slot.command == Command::kPublish || slot.command == Command::kCancel))
+          (slot.command == Command::kPublish || slot.command == Command::kPublishRoot ||
+          slot.command == Command::kCancel))
         {
-          observation::completed(slot.command == Command::kPublish);
+          observation::completed(slot.command != Command::kCancel);
         }
 #endif
         completion_ = std::move(completion);
@@ -388,6 +432,9 @@ PublisherBorrowResult PublisherWorker::borrow(
 {return impl_->borrow(publisher_id, size);}
 PublisherRootResult PublisherWorker::borrow_root(const std::uintptr_t publisher_id)
 {return impl_->borrow_root(publisher_id);}
+PublisherWorkerResult PublisherWorker::publish_root(
+  const std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument)
+{return impl_->publish_root(publisher_id, fill, argument);}
 PublisherWorkerResult PublisherWorker::operate(
   const std::uintptr_t publisher_id, const std::uint64_t generation,
   void (*operation)(void *), void * argument)

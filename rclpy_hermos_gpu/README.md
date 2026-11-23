@@ -69,10 +69,14 @@ before publishing. `as_tensor()` exports once. Context exit/cancel defers reclam
 until all aliases and bound-stream work finish. Successful core preparation commits
 the publication: a subsequent descriptor allocation/fill/publish error cannot
 cancel that GPU generation or make it immediately reusable. The CPU descriptor is
-borrowed only after preparation. Structural resizes, publication and native
-lifetime operations stay on the typed worker; allocated scalar fields and scoped
-metadata byte views are filled on the caller thread. Every view is released
-before publication.
+borrowed only after preparation. The caller converts descriptor values to a
+Python-free native plan, then releases the GIL while one typed-worker command
+borrows, resizes, fills and publishes the descriptor. Storage limits still include
+actual nested allocation capacity. Borrow/fill failure cancels the CPU descriptor
+on that worker; publication consumes it even on failure. The GPU generation's
+committed lifetime and the subscriber path are unchanged. If an active CPU loan
+blocks the descriptor worker after GPU preparation, `publish()` raises terminal
+`RuntimeError` with `ResourceBusy` as its cause. A later publication needs a new loan.
 
 ### Consumer
 

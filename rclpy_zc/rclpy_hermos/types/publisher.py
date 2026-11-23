@@ -32,6 +32,10 @@ class TypedPublisher:
         """Transfer a root with no live writable exports; all proxies then expire."""
         self._root(message).publish(self._handle.id)
 
+    def _publish_fields(self, descriptor):
+        """Publish prepared GPU metadata with one native worker submission."""
+        self._handle._publish_fields(descriptor)
+
     def cancel(self, message):
         """Cancel on the worker; reject while writable buffers are still alive."""
         self._root(message).cancel(self._handle.id)

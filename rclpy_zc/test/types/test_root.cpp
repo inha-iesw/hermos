@@ -16,6 +16,7 @@
 #include "rclpy_hermos/types/field_ops.hpp"
 #include "rclpy_hermos/loan.hpp"
 #include "types/root.hpp"
+#include "types/publish_plan.hpp"
 
 namespace
 {
@@ -378,6 +379,24 @@ TEST_F(TypedRoot, InvalidBoundAndScalarRangePreservePrepareAndPermitValidResize)
   EXPECT_THROW(owner->read({1, 2}, generation()), std::out_of_range);
 }
 
+TEST_F(TypedRoot, CrossFieldResizeRejectsBeforeAllocationAndPreservesPrepare)
+{
+  owner = borrow(sizeof(Message) + 24);
+  owner->resize({1}, generation(), 4);
+  const auto before = owner->snapshot();
+  const auto allocations = trace->allocations;
+  EXPECT_THROW(owner->resize({5}, generation(), 16), std::invalid_argument);
+  EXPECT_EQ(allocations, trace->allocations);
+  EXPECT_EQ(before.generation, generation());
+  EXPECT_EQ(before.accounted_bytes, owner->snapshot().accounted_bytes);
+  EXPECT_EQ(RootPhase::kPrepare, owner->snapshot().phase);
+  ASSERT_EQ(4U, trace->live->values.size());
+  EXPECT_TRUE(trace->live->text.empty());
+  owner->resize({5}, generation(), 1);
+  owner->publish(kPublisher);
+  EXPECT_EQ(1U, trace->publishes);
+}
+
 TEST_F(TypedRoot, ActualCapacityOvershootBecomesCancelOnlyAndTheNextBorrowSucceeds)
 {
   const auto maximum = sizeof(Message) + 4 * sizeof(std::int32_t);
@@ -669,4 +688,135 @@ TEST_F(TypedRoot, StringGrowthBeyondInlineCapacityRejectsBeforeAllocationAndRema
   EXPECT_NO_THROW(owner->resize({5}, generation(), 1));
   EXPECT_NO_THROW(owner->resize({6}, generation(), 1));
 }
+rclpy_hermos::types::PublishPlan batch_plan(bool text = false)
+{
+  using rclpy_hermos::types::PreparedField;
+  rclpy_hermos::types::PublishPlan plan{descriptor().ops->root, {}};
+  PreparedField scalar;
+  scalar.path = {0};
+  scalar.scalar.signed_integer = 29;
+  plan.fields.push_back(std::move(scalar));
+  PreparedField values;
+  values.path = {1};
+  values.elements.resize(2);
+  values.elements[0].signed_integer = 41;
+  values.elements[1].signed_integer = -7;
+  plan.fields.push_back(std::move(values));
+  if (text) {
+    PreparedField field;
+    field.path = {5};
+    field.text = std::string(32, 'x');
+    plan.fields.push_back(std::move(field));
+  }
+  return plan;
+}
+
+TEST_F(TypedRoot, BatchPublishesFilledStorageAndDestroysItOnTheWorker)
+{
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), 4096, batch_plan(true));
+  ASSERT_EQ(PublisherWorkerError::kNone, result.error);
+  EXPECT_EQ(41, trace->published_first);
+  EXPECT_EQ(1U, trace->publishes);
+  EXPECT_EQ(0U, trace->cancels);
+  EXPECT_EQ(nullptr, trace->live);
+  EXPECT_EQ(0U, trace->live_blocks);
+  EXPECT_EQ(trace->worker_thread, trace->scalar_write_thread);
+  EXPECT_EQ(trace->worker_thread, trace->allocation_thread);
+  EXPECT_EQ(trace->worker_thread, trace->deallocation_thread);
+  EXPECT_EQ(trace->worker_thread, trace->root_destroy_thread);
+}
+
+TEST_F(TypedRoot, BatchActualCapacityOvershootCancelsAndTheNextPublicationSucceeds)
+{
+  trace->extra_capacity = 64;
+  const auto maximum = sizeof(Message) + 2 * sizeof(std::int32_t);
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), maximum, batch_plan());
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  ASSERT_NE(nullptr, result.failure);
+  EXPECT_THROW(std::rethrow_exception(result.failure), std::invalid_argument);
+  EXPECT_EQ(0U, trace->publishes);
+  EXPECT_EQ(1U, trace->cancels);
+  EXPECT_EQ(nullptr, trace->live);
+  EXPECT_EQ(0U, trace->live_blocks);
+  trace->extra_capacity = 0;
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    publish_fields(*worker, kPublisher, descriptor(), maximum, batch_plan()).error);
+}
+
+TEST_F(TypedRoot, BatchDefaultRootOverBudgetCancelsBeforeWritingAndRecovers)
+{
+  trace->initial_values = 2;
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), sizeof(Message), batch_plan());
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  EXPECT_EQ(std::thread::id{}, trace->scalar_write_thread);
+  EXPECT_EQ(0U, trace->publishes);
+  EXPECT_EQ(1U, trace->cancels);
+  EXPECT_EQ(nullptr, trace->live);
+  EXPECT_EQ(0U, trace->live_blocks);
+  trace->initial_values = 0;
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    publish_fields(*worker, kPublisher, descriptor(), 4096, batch_plan()).error);
+}
+
+TEST_F(TypedRoot, BatchCrossFieldMinimumRejectsBeforeTheSecondAllocation)
+{
+  const auto maximum = sizeof(Message) + 2 * sizeof(std::int32_t);
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), maximum, batch_plan(true));
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  EXPECT_EQ(1U, trace->allocations);
+  EXPECT_EQ(0U, trace->publishes);
+  EXPECT_EQ(1U, trace->cancels);
+  EXPECT_EQ(nullptr, trace->live);
+  EXPECT_EQ(0U, trace->live_blocks);
+}
+
+TEST_F(TypedRoot, BatchSecondAllocationFailureCancelsWithoutPartialPublication)
+{
+  trace->fail_allocation = 2;
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), 4096, batch_plan(true));
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  ASSERT_NE(nullptr, result.failure);
+  EXPECT_THROW(std::rethrow_exception(result.failure), std::bad_alloc);
+  EXPECT_EQ(2U, trace->allocations);
+  EXPECT_EQ(0U, trace->publishes);
+  EXPECT_EQ(1U, trace->cancels);
+  EXPECT_EQ(0U, trace->live_blocks);
+  EXPECT_EQ(trace->worker_thread, trace->root_destroy_thread);
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    publish_fields(*worker, kPublisher, descriptor(), 4096, batch_plan(true)).error);
+}
+
+TEST_F(TypedRoot, BatchThirdAllocationFailureReleasesAllEarlierMetadataStorage)
+{
+  auto plan = batch_plan(true);
+  rclpy_hermos::types::PreparedField flags;
+  flags.path = {3};
+  flags.elements.resize(9);
+  plan.fields.push_back(std::move(flags));
+  trace->fail_allocation = 3;
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), 4096, plan);
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  EXPECT_EQ(3U, trace->allocations);
+  EXPECT_EQ(0U, trace->publishes);
+  EXPECT_EQ(1U, trace->cancels);
+  EXPECT_EQ(0U, trace->live_blocks);
+  EXPECT_EQ(trace->worker_thread, trace->deallocation_thread);
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    publish_fields(*worker, kPublisher, descriptor(), 4096, plan).error);
+}
+
+TEST_F(TypedRoot, BatchPublishFailureRemainsTerminalWithoutCancellation)
+{
+  trace->fail_publish = true;
+  const auto result = publish_fields(*worker, kPublisher, descriptor(), 4096, batch_plan());
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  EXPECT_EQ(1U, trace->publishes);
+  EXPECT_EQ(0U, trace->cancels);
+  EXPECT_EQ(nullptr, trace->live);
+  EXPECT_EQ(0U, trace->live_blocks);
+  trace->fail_publish = false;
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    publish_fields(*worker, kPublisher, descriptor(), 4096, batch_plan()).error);
+}
+
 }  // namespace

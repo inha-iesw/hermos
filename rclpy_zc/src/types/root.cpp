@@ -1,6 +1,7 @@
 // Copyright 2026 rclpy zerocopy maintainers
 // SPDX-License-Identifier: Apache-2.0
 #include "root.hpp"
+#include "storage.hpp"
 #include <limits>
 #include <utility>
 #include <string>
@@ -145,12 +146,7 @@ void RootOwner::write_on_worker(
 }
 std::size_t RootOwner::account() const
 {
-  std::size_t dynamic = 0;
-  check_status(descriptor_.ops->root->dynamic_bytes({root_, descriptor_.ops->root}, &dynamic));
-  if (dynamic > std::numeric_limits<std::size_t>::max() - descriptor_.native_size) {
-    throw std::invalid_argument("accounted storage overflow");
-  }
-  return descriptor_.native_size + dynamic;
+  return root_storage(root_, descriptor_);
 }
 void RootOwner::resize(const FieldPath & path, std::uint64_t generation, std::size_t size)
 {
@@ -160,13 +156,7 @@ void RootOwner::resize(const FieldPath & path, std::uint64_t generation, std::si
   if (structure_phase_ != RootPhase::kPrepare || lifecycle_.export_count()) {
     throw BufferBusy("resize requires PREPARE before the first write or buffer export");
   }
-  if (size > ref.ops->bound) {throw std::invalid_argument("container bound exceeded");}
-  const auto available = maximum_ - descriptor_.native_size;
-  std::size_t minimum = 0;
-  check_status(ref.ops->minimum_resize_bytes(ref, size, &minimum));
-  if (minimum > available) {
-    throw std::invalid_argument("requested size exceeds max_storage_bytes");
-  }
+  check_resize_storage(ref, size, accounted_, maximum_);
   if (generation_ == std::numeric_limits<std::uint64_t>::max()) {
     throw std::runtime_error("structural generation exhausted");
   }

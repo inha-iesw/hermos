@@ -41,6 +41,13 @@ class Recorder:
         self.samples.append(dict(sequence=sequence, events=self._events))
         self._events = None
 
+    def record_span(self, stage, started_ns, finished_ns):
+        """Record an existing peer boundary without retaining tensor aliases."""
+        if self._events is None or finished_ns < started_ns:
+            raise RuntimeError('invalid diagnostic span')
+        self._events.append(dict(stage=stage, started_ns=started_ns,
+                                 finished_ns=finished_ns, failed=False))
+
     def save(self, path, config, role):
         if self._events is not None:
             raise RuntimeError('cannot save an unfinished cost sample')
@@ -92,8 +99,8 @@ def fill_with_costs(recorder, fill, message, descriptor):
 def install(runtime, recorder):
     """Patch only this isolated diagnostic peer, returning an explicit restoration scope."""
     from rclpy_hermos.types.publisher import TypedPublisher
-    from rclpy_hermos_gpu.endpoint import publisher
-    from rclpy_hermos_gpu.tensor import lease
+    from rclpy_hermos_gpu.endpoint import publisher, metadata
+    from rclpy_hermos_gpu.tensor import lease, loan
     from experiments.g5.gpu_latency import dds_endpoint
 
     scope = ExitStack()
@@ -110,10 +117,16 @@ def install(runtime, recorder):
         scope.enter_context(patch.object(runtime, '_native', NativeRuntimeProxy(runtime._native, recorder)))
         timed(TypedPublisher, 'borrow_message', 'descriptor_borrow')
         timed(TypedPublisher, 'publish', 'cpu_publish')
-        fill = publisher.fill_descriptor
-        scope.enter_context(patch.object(publisher, 'fill_descriptor',
-                                         lambda message, descriptor: fill_with_costs(
-                                             recorder, fill, message, descriptor)))
+        if hasattr(TypedPublisher, '_publish_fields'):
+            timed(TypedPublisher, '_publish_fields', 'descriptor_batch')
+        timed(publisher.TensorPublisher, 'borrow_tensor', 'borrow_tensor')
+        timed(loan.TensorLoan, 'as_tensor', 'publisher_as_tensor')
+        fill = metadata.fill_descriptor
+        observed_fill = lambda message, descriptor: fill_with_costs(
+            recorder, fill, message, descriptor)
+        scope.enter_context(patch.object(metadata, 'fill_descriptor', observed_fill))
+        if hasattr(publisher, 'fill_descriptor'):
+            scope.enter_context(patch.object(publisher, 'fill_descriptor', observed_fill))
         # These modules retain imported aliases; patch the actual use sites.
         timed(lease, 'read_descriptor', 'descriptor_decode')
         timed(lease.TensorLease, 'as_tensor', 'tensor_export_total')
@@ -155,7 +168,7 @@ def factory(runtime, arguments):
             scope.close()
 
     observer = SimpleNamespace(begin=recorder.begin, end=recorder.end,
-                               call=recorder.call, save=save)
+                               call=recorder.call, record_span=recorder.record_span, save=save)
     try:
         return peer.factory(runtime, arguments, observer=observer)
     except BaseException:

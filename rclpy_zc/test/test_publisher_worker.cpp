@@ -488,4 +488,79 @@ TEST(PublisherWorker, RootCleanupCancellationAndDestructionStayOnTheWorker)
   EXPECT_EQ(trace->borrow_thread, trace->cancel_thread);
   EXPECT_EQ(trace->borrow_thread, trace->destroy_thread);
 }
+TEST(PublisherWorker, BatchRunsBorrowFillPublishAndDestructionOnOneWorker)
+{
+  PublisherWorker worker;
+  auto trace = std::make_shared<BackendTrace>();
+  add_fake(worker, trace, true);
+  const auto result = worker.publish_root(kPublisherId, [](void * root, void * argument) {
+      auto & trace = *static_cast<BackendTrace *>(argument);
+      trace.operation_thread = std::this_thread::get_id();
+      *static_cast<std::uint64_t *>(root) = 123;
+    }, trace.get());
+  ASSERT_EQ(PublisherWorkerError::kNone, result.error);
+  EXPECT_EQ(123U, trace->sequence);
+  EXPECT_NE(std::this_thread::get_id(), trace->operation_thread);
+  EXPECT_EQ(trace->borrow_thread, trace->operation_thread);
+  EXPECT_EQ(trace->borrow_thread, trace->publish_thread);
+  ASSERT_EQ(PublisherWorkerError::kNone, worker.remove_publisher(kPublisherId).error);
+  EXPECT_EQ(trace->borrow_thread, trace->destroy_thread);
+}
+
+TEST(PublisherWorker, BatchFillFailureCancelsOnWorkerAndAllowsTheNextBatch)
+{
+  PublisherWorker worker;
+  auto trace = std::make_shared<BackendTrace>();
+  add_fake(worker, trace, true);
+  const auto result = worker.publish_root(kPublisherId, [](void *, void *) {
+      throw std::bad_alloc();
+    }, nullptr);
+  ASSERT_EQ(PublisherWorkerError::kOperationFailed, result.error);
+  ASSERT_NE(nullptr, result.failure);
+  EXPECT_THROW(std::rethrow_exception(result.failure), std::bad_alloc);
+  EXPECT_EQ(std::thread::id{}, trace->publish_thread);
+  EXPECT_EQ(trace->borrow_thread, trace->cancel_thread);
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    worker.publish_root(kPublisherId, [](void *, void *) {}, nullptr).error);
+}
+
+TEST(PublisherWorker, BatchBorrowFailureAndInvalidRootCancelWithoutCallingFill)
+{
+  PublisherWorker worker;
+  auto trace = std::make_shared<BackendTrace>();
+  add_fake(worker, trace, true);
+  const auto fill = [](void *, void * argument) {
+      ++static_cast<BackendTrace *>(argument)->sequence;
+    };
+  trace->fail_next_borrow = true;
+  EXPECT_EQ(PublisherWorkerError::kOperationFailed,
+    worker.publish_root(kPublisherId, fill, trace.get()).error);
+  trace->return_invalid_storage = true;
+  EXPECT_EQ(PublisherWorkerError::kInvalidStorage,
+    worker.publish_root(kPublisherId, fill, trace.get()).error);
+  EXPECT_EQ(0U, trace->sequence);
+  EXPECT_EQ(trace->borrow_thread, trace->cancel_thread);
+  EXPECT_EQ(PublisherWorkerError::kNone,
+    worker.publish_root(kPublisherId, fill, trace.get()).error);
+  EXPECT_EQ(1U, trace->sequence);
+}
+
+TEST(PublisherWorker, BatchRejectsBusyMissingStoppedOrNullCallbackBeforeFilling)
+{
+  PublisherWorker worker;
+  auto trace = std::make_shared<BackendTrace>();
+  add_fake(worker, trace, true);
+  const auto fill = [](void *, void *) {};
+  const auto loan = worker.borrow_root(kPublisherId);
+  ASSERT_EQ(PublisherWorkerError::kNone, loan.error);
+  EXPECT_EQ(PublisherWorkerError::kBusy, worker.publish_root(kPublisherId, fill, nullptr).error);
+  ASSERT_EQ(PublisherWorkerError::kNone, worker.cancel(kPublisherId, loan.generation).error);
+  EXPECT_EQ(PublisherWorkerError::kNotFound,
+    worker.publish_root(kPublisherId + 1, fill, nullptr).error);
+  EXPECT_EQ(PublisherWorkerError::kOperationFailed,
+    worker.publish_root(kPublisherId, nullptr, nullptr).error);
+  ASSERT_EQ(PublisherWorkerError::kNone, worker.stop().error);
+  EXPECT_EQ(PublisherWorkerError::kStopped, worker.publish_root(kPublisherId, fill, nullptr).error);
+}
+
 }  // namespace

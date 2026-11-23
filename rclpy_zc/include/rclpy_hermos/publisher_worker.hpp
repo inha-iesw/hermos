@@ -185,6 +185,21 @@ public:
   PublisherRootResult borrow_root(std::uintptr_t publisher_id);
 
   /**
+   * @brief Borrow, fill and publish a root in one synchronous worker command.
+   *
+   * Borrow/fill failures cancel on the worker; publish is terminal even on failure.
+   * The callback must not call Python or submit another worker command.
+   *
+   * @param[in] publisher_id Endpoint identity; no other loan may be active.
+   * @param[in] fill Non-null native callback receiving the borrowed root and argument.
+   * @param[in,out] argument Caller-owned task valid through completion; may be null.
+   * @return Validation or backend/callback result with no active loan left behind.
+   */
+  PublisherWorkerResult publish_root(
+    std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument);
+
+
+  /**
    * @brief Run a synchronous structural operation without ending the active loan.
    *
    * The caller prepares the task before submission. An operation failure leaves the loan

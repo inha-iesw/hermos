@@ -16,6 +16,8 @@
 
 #include "native_publisher.hpp"
 #include "root.hpp"
+#include "bind_publish_plan.hpp"
+#include "../publisher/observation.hpp"
 #include "lease_root.hpp"
 #include "../subscriber/queue.hpp"
 #include "rclpy_hermos/types/field_ops.hpp"
@@ -52,6 +54,7 @@ struct TestMessage
   std::vector<Child> children;
   std::string text;
   std::u16string wide;
+  Child core;
 };
 
 template<typename T>
@@ -103,10 +106,24 @@ const FieldOps * message_fields()
   return &root;
 }
 
+const FieldOps * batch_fields()
+{
+  static const auto values = sequence_ops<std::vector<std::int32_t>>(scalar_ops<std::int32_t>(), 8);
+  static const FieldMember core_members[] = {member<Child, &Child::values>("values", &values)};
+  static const auto core = message_ops<Child>(core_members, 1);
+  const auto * all = message_fields()->members;
+  static const FieldMember members[] = {all[0], all[1], all[2], all[3], all[6], all[11],
+    all[15], all[18], member<TestMessage, &TestMessage::core>("core", &core)};
+  static const auto root = message_ops<TestMessage>(members, std::size(members));
+  return &root;
+}
+
 struct Trace : std::enable_shared_from_this<Trace>
 {
   std::mutex mutex;
   TestMessage * live{nullptr};
+  TestMessage published;
+  std::size_t batch_submissions{0};
   std::thread::id creator{std::this_thread::get_id()}, worker;
   std::size_t creates{0}, borrows{0}, publishes{0}, cancels{0}, destroys{0};
   bool worker_only{true}, fail_publish{false};
@@ -148,6 +165,7 @@ Status create(void * node, const char *, std::size_t, NativeEndpoint * output) n
             std::lock_guard<std::mutex> lock(value.trace->mutex);
             value.trace->observe();
             ++value.trace->publishes;
+            value.trace->published = *value.root;
             value.reset();
             if (value.trace->fail_publish) {
               throw std::runtime_error("injected typed publish failure");
@@ -204,6 +222,19 @@ public:
     check({result.error, result.failure});
     return RootOwner::create(worker_, id(), result.generation, result.root, *descriptor_, maximum_);
   }
+  void publish_fields(py::handle input)
+  {
+    if (closed_) {throw std::runtime_error("publisher is closed");}
+    static const TypeOps ops{batch_fields(), create};
+    TypeDescriptor descriptor = *descriptor_;
+    descriptor.ops = &ops;
+    const auto plan = prepare_publish_fields(ops.root, input);
+    observation::reset();
+    py::gil_scoped_release release;
+    const auto result = types::publish_fields(*worker_, id(), descriptor, maximum_, plan);
+    trace_->batch_submissions += observation::snapshot().submissions;
+    check(result);
+  }
   void wait_idle() {check(worker_->wait_until_idle());}
   void close()
   {
@@ -226,6 +257,21 @@ public:
     std::lock_guard<std::mutex> lock(trace_->mutex);
     py::dict result;
     result["live"] = trace_->live != nullptr;
+    result["batch_submissions"] = trace_->batch_submissions;
+    const auto & published = trace_->published;
+    py::dict fields;
+    fields["flag"] = published.flag;
+    fields["signed"] = published.signed_value;
+    fields["unsigned"] = published.unsigned_value;
+    fields["real"] = published.real;
+    fields["u8"] = py::cast(published.u8);
+    fields["i64"] = py::cast(published.i64);
+    fields["values"] = py::cast(published.values);
+    fields["text"] = published.text;
+    py::dict core;
+    core["values"] = py::cast(published.core.values);
+    fields["core"] = core;
+    result["published_fields"] = fields;
     result["creates"] = trace_->creates;
     result["borrows"] = trace_->borrows;
     result["publishes"] = trace_->publishes;
@@ -365,6 +411,7 @@ void bind_typed_testing(py::module_ & module)
   .def_property_readonly("last_data_address", &TestTypedSubscription::address)
   .def_property_readonly("last_accounted_bytes", &TestTypedSubscription::accounted_bytes);
   py::class_<TestTypedPublisher>(module, "_TestTypedPublisher")
+  .def("_publish_fields", &TestTypedPublisher::publish_fields)
   .def(py::init<std::size_t>())
   .def(
     "borrow_message", &TestTypedPublisher::borrow_message,

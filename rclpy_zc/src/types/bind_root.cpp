@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 #include "root.hpp"
+#include "scalar_conversion.hpp"
 #include "../tensor/bindings.hpp"
 
 namespace py = pybind11;
@@ -68,40 +69,7 @@ void write(
   if (info.ops->kind != FieldKind::kScalar) {
     throw py::type_error("only scalar assignment is supported");
   }
-  ScalarValue value{};
-  switch (info.ops->scalar) {
-    case ScalarKind::kBool:
-      if (!PyBool_Check(input.ptr())) {throw py::type_error("boolean field requires bool");}
-      value.boolean = input.ptr() == Py_True;
-      break;
-    case ScalarKind::kSigned:
-    case ScalarKind::kUnsigned:
-      if (!PyLong_Check(input.ptr()) || PyBool_Check(input.ptr())) {
-        throw py::type_error("integer field requires int");
-      }
-      if (info.ops->scalar == ScalarKind::kSigned) {
-        value.signed_integer = PyLong_AsLongLong(input.ptr());
-      } else {
-        value.unsigned_integer = PyLong_AsUnsignedLongLong(input.ptr());
-      }
-      if (PyErr_Occurred()) {
-        PyErr_Clear();
-        throw py::value_error("integer exceeds native range");
-      }
-      break;
-    case ScalarKind::kFloat:
-      if ((!PyFloat_Check(input.ptr()) && !PyLong_Check(input.ptr())) ||
-        PyBool_Check(input.ptr()))
-      {
-        throw py::type_error("floating point field requires a number");
-      }
-      value.real = PyFloat_AsDouble(input.ptr());
-      if (PyErr_Occurred()) {
-        PyErr_Clear();
-        throw py::value_error("floating point value exceeds native range");
-      }
-      break;
-  }
+  const auto value = scalar_value(*info.ops, input);
   if (on_worker) {
     py::gil_scoped_release release;
     root.write_on_worker(path, generation, value);
