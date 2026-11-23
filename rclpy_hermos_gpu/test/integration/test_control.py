@@ -2,13 +2,12 @@
 
 import os
 from pathlib import Path
-import signal
-import tempfile
 import time
+import uuid
 
 import pytest
 
-from support import ROOT, launcher_argv, send_signal
+from support import ROOT, launcher_argv
 
 
 def command(scenario, marker, socket_path):
@@ -25,8 +24,13 @@ def command(scenario, marker, socket_path):
 
 @pytest.mark.parametrize('scenario', ['poison', 'stall'])
 def test_failure_exits_without_supervisor_kill(epochs, tmp_path, scenario):
-    with tempfile.TemporaryDirectory(prefix='g4-fd-', dir='/tmp') as sockets:
-        check_failure(epochs, tmp_path, scenario, Path(sockets) / 'handoff.sock')
+    socket_path = Path('/tmp') / f'cuda_memory_pool_{uuid.uuid4()}.sock'
+    try:
+        check_failure(epochs, tmp_path, scenario, socket_path)
+    finally:
+        # The marker proves that this peer bound and accepted on its test socket.
+        if scenario == 'stall' and (tmp_path / 'control').exists():
+            socket_path.unlink(missing_ok=True)
 
 
 def check_failure(epochs, tmp_path, scenario, socket_path):
@@ -37,8 +41,6 @@ def check_failure(epochs, tmp_path, scenario, socket_path):
         assert epoch.poll() is None and time.monotonic() < deadline, epoch.epoch_dir
         time.sleep(0.005)
     started = time.monotonic()
-    if scenario == 'stall':
-        send_signal(epoch.peers[0], signal.SIGTERM)
     record = epoch.wait(timeout=10)
     elapsed = time.monotonic() - started
     assert record['verified_teardown'] and record['peer_failed'], record
@@ -46,9 +48,7 @@ def check_failure(epochs, tmp_path, scenario, socket_path):
     assert record['echild'] and record['cleanup_complete'], record
     stderr = (epoch.epoch_dir / 'peer-0.stderr').read_text()
     if scenario == 'stall':
-        assert elapsed < 5
-        # Linux can interrupt recvmsg immediately; a non-interruptible native
-        # call instead takes the watchdog boundary (covered separately on host).
-        assert 'GPU read rejected' in stderr or 'TERM deadline expired' in stderr
+        assert elapsed < 3
+        assert 'GPU read rejected' in stderr
     else:
         assert 'poisoned' in stderr

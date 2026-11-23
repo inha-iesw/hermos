@@ -174,24 +174,38 @@ std::unique_ptr<ReadExport> Runtime::map(
   {
     throw std::invalid_argument("GPU facade requires offset zero and the configured device");
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  check_admission();
-  poll_locked();
-  check_admission();
-  Context context(context_);
-  auto value = payload(std::move(message), stream, owner);
-  try {
-  auto result = std::make_unique<ReadExport>(std::move(value));
-  auto read = mapper_->map(result->payload_->message.core, result->payload_->stream);
-  if (!read) {
-    throw std::runtime_error(mapper_->poisoned() ? "GPU mapper poisoned" : "GPU read rejected");
+  std::unique_ptr<ReadExport> result;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    check_admission();
+    poll_locked();
+    check_admission();
+    Context context(context_);
+    auto value = payload(std::move(message), stream, owner);
+    try {
+      result = std::make_unique<ReadExport>(std::move(value));
+      // In-flight imports pin the mapper and primary context across concurrent
+      // seal/try_close calls, just like returned reads and pending events.
+      admit_owner_locked(owner);
+    } catch (...) {
+      const auto found = owners_.find(owner);
+      if (found != owners_.end() && !found->second) {owners_.erase(found);}
+      throw;
+    }
   }
-  result->payload_->read.emplace(std::move(*read));
-  admit_owner_locked(owner);
-  return result;
+  try {
+    Context context(context_);
+    auto read = mapper_->map(result->payload_->message.core, result->payload_->stream);
+    if (!read) {
+      throw std::runtime_error(mapper_->poisoned() ? "GPU mapper poisoned" : "GPU read rejected");
+    }
+    result->payload_->read.emplace(std::move(*read));
+    return result;
   } catch (...) {
-    const auto found = owners_.find(owner);
-    if (found != owners_.end() && !found->second) {owners_.erase(found);}
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Context pop and payload/event cleanup must precede the last owner release.
+    result->payload_.reset();
+    release_owner_locked(owner);
     throw;
   }
 }

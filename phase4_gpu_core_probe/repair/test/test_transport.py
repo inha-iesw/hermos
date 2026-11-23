@@ -539,7 +539,10 @@ def test_fd_server_error_closes_client_and_allows_same_descriptor_retry(peers, f
     close(publisher, subscriber)
     producer_log = Path(publisher.stderr.name).read_text()
     for prefix in ('accept(', 'accepted FD F_GETFD failed:', 'accepted FD F_SETFD failed:'):
-        assert producer_log.count(prefix) == (3 if prefix == diagnostic else 0)
+        if prefix == diagnostic == 'accept(':
+            assert 1 <= producer_log.count(prefix) <= 3  # Persistent errors are rate limited.
+        else:
+            assert producer_log.count(prefix) == (3 if prefix == diagnostic else 0)
     consumer_log = Path(subscriber.stderr.name).read_text()
     assert consumer_log.count('publisher closed FD request without data') == 3
     assert 'recvmsg on ' not in consumer_log

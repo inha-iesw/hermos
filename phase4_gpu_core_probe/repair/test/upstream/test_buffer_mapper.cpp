@@ -13,6 +13,7 @@
 #include <string>
 
 #include "ros2_cuda_ipc_core/buffer_metadata/buffer_ref.hpp"
+#include "ros2_cuda_ipc_core/backend/socket_path.hpp"
 #include "ros2_cuda_ipc_core/subscriber/buffer_mapper.hpp"
 
 namespace {
@@ -40,10 +41,11 @@ class BufferMapperTest : public ::testing::Test {
     msg.block_id = block_id++;
     msg.byte_size = 64;
     msg.device_id = 0;
-    char path[] = "/tmp/g3_mapper_XXXXXX";
-    ASSERT_NE(::mkdtemp(path), nullptr);
-    directory = path;
-    msg.vmm_socket_path = directory + "/missing.sock";
+    uuid_t value;
+    uuid_generate(value);
+    char uuid[37];
+    uuid_unparse_lower(value, uuid);
+    msg.vmm_socket_path = backend::build_socket_path(uuid);
     name = buffer_metadata::shm_name_for_block(msg.publisher_pid, msg.block_id);
     connect_calls = 0;
   }
@@ -54,7 +56,6 @@ class BufferMapperTest : public ::testing::Test {
       mapping.reset();
       EXPECT_EQ(::shm_unlink(name.c_str()), 0);
     }
-    if (!directory.empty()) EXPECT_EQ(::rmdir(directory.c_str()), 0);
   }
 
   void reserve() {
@@ -68,7 +69,6 @@ class BufferMapperTest : public ::testing::Test {
   ros2_cuda_ipc_msgs::msg::BufferCore msg;
   std::shared_ptr<Metadata> mapping;
   std::string name;
-  std::string directory;
 };
 
 TEST_F(BufferMapperTest, MissingBlockMetadataReturnsEmptyOptional) {

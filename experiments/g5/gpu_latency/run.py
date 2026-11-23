@@ -54,7 +54,7 @@ def identity():
         'build/g3/repaired/ros2_cuda_ipc/ros2_cuda_ipc_msgs')))
     patch = ROOT / 'phase4_gpu_core_probe/repair/patches/core-lifecycle.patch'
     value['canonical_patch_sha256'] = digest(patch)
-    adopted_patch = 'e500ce18ffead8ad657739a3ec090ea2ca202aef540d4ec568acac52f88ac5f4'
+    adopted_patch = 'ed03acea128ea3abcf2a9aafa5bb256ce56ac35b0ba22ca492d68f1aa6557dd6'
     if value['canonical_patch_sha256'] != adopted_patch:
         raise RuntimeError('GPU core patch differs from the adopted input')
     return value

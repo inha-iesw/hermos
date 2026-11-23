@@ -3,9 +3,11 @@
 # Exit 70 means teardown failed; otherwise preserve the test's exit code.
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import stat
+import signal
 import subprocess
 import sys
 import time
@@ -14,14 +16,84 @@ if sys.flags.optimize:
     raise SystemExit('device runner requires Python assertions; remove -O/PYTHONOPTIMIZE')
 
 
-def preexisting_module_version():
+def preexisting_module_version(name):
     """Snapshot the unrelated module, preserving absence as a valid baseline."""
-    module = Path('/sys/module/agnocast')
+    module = Path('/sys/module') / name
     return (module / 'srcversion').read_text().strip() if module.exists() else None
+
+
+def live_process_group(group):
+    """Read only the pinned group's members; zombies cannot retain device FDs."""
+    for path in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            fields = path.read_bytes().rsplit(b')', 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(fields[2]) == group and fields[0] not in (b'Z', b'X'):
+            return True
+    return False
+
+
+def run_test(command, log, environment, timeout, interrupted, record):
+    """Bound an owned command; allow graceful cleanup before escalating its group."""
+    if interrupted:
+        record.update(command_stop_reason='signal', interrupt_signal=interrupted[0])
+        return 128 + interrupted[0]
+    child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                             env=environment, start_new_session=True)
+    record['test_process_reaped'] = False
+    deadline = time.monotonic() + timeout
+    status = None
+    identity_pinned = True
+    try:
+        while not interrupted:
+            # Keep the leader unreaped until every live member has exited. Its
+            # PID pins the process-group identity while we send group signals.
+            status = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            if status is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        if interrupted:
+            record['command_stop_reason'] = 'signal'
+            record['interrupt_signal'] = interrupted[0]
+        elif status is None:
+            record['command_stop_reason'] = 'timeout'
+    except ChildProcessError as error:
+        identity_pinned = False
+        raise RuntimeError('test command identity was lost before group cleanup') from error
+    finally:
+        if not identity_pinned:
+            raise RuntimeError('refusing to signal an unowned process group')
+        # Recheck an empty scan because /proc enumeration can race fork/exit.
+        if live_process_group(child.pid) or live_process_group(child.pid):
+            record['command_stop_signals'] = []
+            # SIGINT lets pytest unwind its fixtures and registered groups first.
+            # Each grace covers the supervisor's documented 163-second shutdown.
+            for signum, grace in ((signal.SIGINT, 180), (signal.SIGTERM, 180), (signal.SIGKILL, 5)):
+                try:
+                    os.killpg(child.pid, signum)
+                except ProcessLookupError:
+                    break
+                record['command_stop_signals'].append(signum)
+                deadline = time.monotonic() + grace
+                while live_process_group(child.pid) and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                if not live_process_group(child.pid):
+                    break
+            if live_process_group(child.pid):
+                raise RuntimeError('owned test process group did not exit after SIGKILL')
+        code = child.wait(timeout=5)
+        record['test_process_reaped'] = True
+    if interrupted:
+        return 128 + interrupted[0]
+    return 124 if record.get('command_stop_reason') == 'timeout' else code
 
 
 if len(sys.argv) < 3 or not Path(sys.argv[1]).is_absolute() or not sys.argv[2]:
     raise ValueError('expected an absolute stage path followed by a nonempty command')
+test_timeout = float(os.environ.get('RCLPY_HERMOS_DEVICE_TIMEOUT_SECONDS', '3600'))
+if not math.isfinite(test_timeout) or test_timeout <= 0:
+    raise ValueError('RCLPY_HERMOS_DEVICE_TIMEOUT_SECONDS must be positive and finite')
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 stage = Path(sys.argv[1])
@@ -37,7 +109,8 @@ artifact_root = Path(os.environ.get(
     'RCLPY_HERMOS_DEVICE_BUNDLE', root / 'build/hermos/device-arm64')).resolve()
 manifest = json.loads((artifact_root / 'artifacts.json').read_text())
 record = {'command': command, 'verified_artifacts': {}, 'artifact_directory': str(artifact_root),
-          'temporary_directory': str(temporary), 'peer_log_directory': str(peer_logs)}
+          'temporary_directory': str(temporary), 'peer_log_directory': str(peer_logs),
+          'test_timeout_seconds': test_timeout}
 for name, entry in manifest['artifacts'].items():
     data = (artifact_root / name).read_bytes()
     actual = hashlib.sha256(data).hexdigest()
@@ -45,14 +118,17 @@ for name, entry in manifest['artifacts'].items():
     assert int.from_bytes(data[18:20], 'little') == entry['elf_machine'], name
     record['verified_artifacts'][name] = actual
 sources = json.loads((artifact_root / 'source-before.json').read_text())
-record['agnocast_srcversion'] = preexisting_module_version()
+for name in ('hermos', 'agnocast'):
+    record[name + '_srcversion'] = preexisting_module_version(name)
 for name, expected in sources.items():
-    if name == 'loaded_agnocast_srcversion':
-        if record['agnocast_srcversion'] is not None:
-            assert record['agnocast_srcversion'] == expected
+    if name in ('loaded_hermos_srcversion', 'loaded_agnocast_srcversion'):
+        actual = record[name.removeprefix('loaded_')]
+        if actual is not None:
+            assert actual == expected
     else:
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == expected, name
-record['source_identity_files'] = sum(name != 'loaded_agnocast_srcversion' for name in sources)
+record['source_identity_files'] = sum(name not in (
+    'loaded_hermos_srcversion', 'loaded_agnocast_srcversion') for name in sources)
 module = artifact_root / 'kmod/hermos_rclpy.ko'
 assert 'kmod/hermos_rclpy.ko' in record['verified_artifacts']
 assert subprocess.check_output(['modinfo', '-F', 'name', str(module)], text=True).strip() == 'hermos_rclpy'
@@ -72,8 +148,11 @@ record['metadata_before'] = sorted(str(p) for p in Path('/dev/shm').glob('rclpy_
 cuda_shm = list(Path('/dev/shm').glob('cuda.shm.*'))
 record['cuda_shm_before'] = {'files': len(cuda_shm), 'bytes': sum(p.stat().st_size for p in cuda_shm)}
 loaded = False
+interrupted = []
+previous_handlers = {number: signal.signal(number, lambda number, frame: interrupted.append(number))
+                     for number in (signal.SIGINT, signal.SIGTERM)}
 try:
-    subprocess.run(['sudo', '-n', 'insmod', str(module)], check=True)
+    subprocess.run(['sudo', '-n', 'insmod', str(module)], check=True, start_new_session=True)
     loaded = True
     deadline = time.monotonic() + 3
     while not Path('/dev/hermos_rclpy').exists():
@@ -98,8 +177,7 @@ try:
     assert os.access(device, os.R_OK | os.W_OK), 'device is not readable and writable'
     assert stat.S_IMODE(device.stat().st_mode) == int(record['devmode'], 8)
     with (stage / 'device-tests.log').open('w') as log:
-        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
-    record['test_exit_code'] = result.returncode
+        record['test_exit_code'] = run_test(command, log, environment, test_timeout, interrupted, record)
 except Exception as error:
     record['session_error'] = repr(error)
 finally:
@@ -116,7 +194,7 @@ finally:
                 refcount = int(refcount_path.read_text())
             record['refcount_wait_seconds'] = time.monotonic() - started
             record['refcount_before_unload'] = refcount
-            if refcount == 0:
+            if refcount == 0 and record.get('test_process_reaped', True):
                 try:
                     record['rmmod_exit_code'] = subprocess.run(
                         ['sudo', '-n', 'rmmod', 'hermos_rclpy']).returncode
@@ -127,9 +205,11 @@ finally:
         record['metadata_after'] = sorted(str(p) for p in Path('/dev/shm').glob('rclpy_zc_gpu_v1_*'))
         record['preexisting_sockets_preserved'] = record['sockets_after'] == record['sockets_before']
         record['metadata_preserved'] = record['metadata_after'] == record['metadata_before']
-        record['agnocast_srcversion_after'] = preexisting_module_version()
-        record['preexisting_module_preserved'] = (
-            record['agnocast_srcversion_after'] == record['agnocast_srcversion'])
+        for name in ('hermos', 'agnocast'):
+            record[name + '_srcversion_after'] = preexisting_module_version(name)
+        record['preexisting_module_preserved'] = all(
+            record[name + '_srcversion_after'] == record[name + '_srcversion']
+            for name in ('hermos', 'agnocast'))
         cuda_shm = list(Path('/dev/shm').glob('cuda.shm.*'))
         record['cuda_shm_after'] = {'files': len(cuda_shm), 'bytes': sum(p.stat().st_size for p in cuda_shm)}
     except Exception as error:
@@ -143,4 +223,6 @@ finally:
     (stage / 'device-session.json').write_text(json.dumps(record, indent=2) + '\n')
     print(json.dumps({k: v for k, v in record.items()
                       if k.endswith(('code', 'preserved', 'unloaded', 'error'))}))
+    for number, handler in previous_handlers.items():
+        signal.signal(number, handler)
 sys.exit(record['runner_exit_code'])

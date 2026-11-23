@@ -43,6 +43,15 @@ if(BUILD_TESTING)
   target_compile_features(test_gpu_descriptor PRIVATE cxx_std_17)
   target_include_directories(test_gpu_descriptor PRIVATE include)
   target_link_libraries(test_gpu_descriptor ${rclpy_hermos_gpu_msgs_TARGETS__rosidl_generator_cpp})
+  ament_add_gtest(test_gpu_map_admission test/runtime/test_map_admission.cpp
+    src/runtime/runtime.cpp src/tensor/owner.cpp TIMEOUT 10)
+  target_compile_features(test_gpu_map_admission PRIVATE cxx_std_17)
+  target_include_directories(test_gpu_map_admission PRIVATE include src third_party/dlpack)
+  target_link_libraries(test_gpu_map_admission
+    ros2_cuda_ipc_core::ros2_cuda_ipc_core CUDA::cuda_driver
+    ${rclpy_hermos_gpu_msgs_TARGETS__rosidl_generator_cpp})
+  target_link_options(test_gpu_map_admission PRIVATE
+    "-Wl,--wrap=_ZNK18ros2_cuda_ipc_core10subscriber12BufferMapper3mapERKN18ros2_cuda_ipc_msgs3msg11BufferCore_ISaIvEEEP11CUstream_st")
   ament_add_pytest_test(test_gpu_api test/api TIMEOUT 120)
   ament_add_pytest_test(test_gpu_launch test/runtime/test_launch.py TIMEOUT 30)
   ament_add_pytest_test(test_gpu_async_shutdown test/runtime/test_async_shutdown.py TIMEOUT 30)

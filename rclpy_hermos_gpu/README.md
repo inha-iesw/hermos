@@ -97,6 +97,16 @@ be rejected. Each lease exports once. The DLPack owner retains the native read
 independently of the callback and CPU descriptor. An unconsumed capsule releases
 that same owner exactly once.
 
+The core retains a 100 ms reuse grace after every committed publication. A pool
+with `blocks` blocks therefore has an ideal sustained upper bound of
+`blocks / 0.1` publications per second; four blocks cannot sustain more than
+40 Hz. GPU completion and active readers can reduce that rate further. Size the
+pool for the requested rate and handle `GPU pool full` as backpressure.
+
+FD import rejects malformed socket paths and waits at most one second for the
+producer's FD reply. In-flight imports retain runtime ownership while allowing
+other threads to inspect, cancel or seal the runtime; close waits for them to end.
+
 Treat consumer Tensors as read-only. The adopted core's CUDA mapping grants
 READWRITE access; CPU shared-heap read-only protection does not apply to it.
 This facade does not claim to enforce immutable CUDA Tensor writes.
@@ -222,6 +232,7 @@ CMAKE_BUILD_PARALLEL_LEVEL=2 colcon --log-base log/hermos/g3/repair/probe-build 
   --install-base install/hermos/repair-probe \
   --cmake-args -DG3_REPAIRED_CORE=ON -DBUILD_TESTING=ON \
     -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CUDA_ARCHITECTURES=110
+source install/hermos/repair-probe/local_setup.bash
 ctest --test-dir build/hermos/gpu-test/rclpy_hermos_gpu --output-on-failure
 ```
 

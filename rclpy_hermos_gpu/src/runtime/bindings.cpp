@@ -137,7 +137,7 @@ PYBIND11_MODULE(_native, module)
       {py::gil_scoped_release release; message = loan.prepare();}
       return as_dict(message);
     })
-  .def("cancel", &gpu::Loan::cancel)
+  .def("cancel", &gpu::Loan::cancel, py::call_guard<py::gil_scoped_release>())
   .def_property_readonly("state", &gpu::Loan::state)
   .def_property_readonly("pointer", &gpu::Loan::pointer)
   .def_property_readonly("exports", &gpu::Loan::exports);

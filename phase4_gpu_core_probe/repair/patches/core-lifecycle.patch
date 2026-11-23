@@ -548,8 +548,11 @@
    ReadHandle() noexcept;
 --- a/ros2_cuda_ipc_core/src/backend/memory_backend.cpp
 +++ b/ros2_cuda_ipc_core/src/backend/memory_backend.cpp
-@@ -15,15 +15,16 @@
+@@ -13,17 +13,19 @@
+
+ #include <atomic>
  #include <cerrno>
++#include <chrono>
  #include <cstring>
  #include <memory>
 +#include <limits>
@@ -566,7 +569,7 @@
  
  namespace ros2_cuda_ipc_core::backend {
  namespace {
-@@ -36,7 +37,9 @@
+@@ -36,7 +38,9 @@
    if (remainder == 0) {
      return value;
    }
@@ -577,7 +580,7 @@
  }
  
  /**
-@@ -74,7 +77,7 @@
+@@ -74,7 +78,7 @@
    /**
     * @brief Start listening for client connections.
     *
@@ -586,7 +589,7 @@
     * `listen`s, then spawns a background accept loop that forwards the shareable
     * FD.
     *
-@@ -90,19 +93,22 @@
+@@ -90,19 +94,22 @@
          sock = ::socket(AF_UNIX, SOCK_STREAM, 0);
          if (sock >= 0) {
            // fcntl(F_SETFD): apply FD_CLOEXEC manually on success.
@@ -617,7 +620,7 @@
  
      sockaddr_un addr{};
      addr.sun_family = AF_UNIX;
-@@ -110,24 +116,32 @@
+@@ -110,24 +117,32 @@
      // bind(2): attach socket to filesystem path so subscribers can connect.
      if (::bind(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
        RCUTILS_LOG_ERROR_NAMED(
@@ -655,7 +658,7 @@
      return true;
    }
  
-@@ -141,13 +155,19 @@
+@@ -141,13 +156,19 @@
      running_.store(false, std::memory_order_release);
      if (listen_fd_ >= 0) {
        ::shutdown(listen_fd_, SHUT_RDWR);
@@ -679,16 +682,35 @@
    }
  
   private:
-@@ -167,15 +187,20 @@
+@@ -158,24 +179,37 @@
+    * is marked close-on-exec, receives the FD, and is closed immediately after.
+    */
+   void run() {
++    auto next_error_log = std::chrono::steady_clock::time_point::min();
+     while (running_.load(std::memory_order_acquire)) {
+       // accept(2): block until a client connects; returns a per-connection FD.
+       int client = ::accept(listen_fd_, nullptr, nullptr);
+       if (client < 0) {
+-        if (errno == EINTR) {
++        const int error = errno;
++        if (!running_.load(std::memory_order_acquire)) break;
++        if (error == EINTR || error == ECONNABORTED) {
+           continue;
          }
-         if (running_.load(std::memory_order_acquire)) {
+-        if (running_.load(std::memory_order_acquire)) {
++        const auto now = std::chrono::steady_clock::now();
++        if (error != EAGAIN && error != EWOULDBLOCK && now >= next_error_log) {
            RCUTILS_LOG_WARN_NAMED(
 -              "ros2_cuda_ipc_core.backend.vmm_fd", "accept(%s) failed: %s",
 +              "ros2_cuda_ipc_core.backend.vmm_fd", "accept(%s) failed: errno=%d",
                path_.c_str(),
 -              ros2_cuda_ipc_core::detail::errno_to_string().c_str());
-+              errno);
++              error);
++          next_error_log = now + std::chrono::seconds(1);
          }
++        // Persistent resource errors must not occupy a core or flood logs.
++        // Stop remains bounded by this short retry interval.
++        std::this_thread::sleep_for(std::chrono::milliseconds(50));
          continue;
        }
 -      int flags = fcntl(client, F_GETFD);
@@ -705,7 +727,7 @@
        }
        send_fd(client);
        ::close(client);
-@@ -210,16 +235,17 @@
+@@ -210,16 +244,17 @@
      cmsg->cmsg_type = SCM_RIGHTS;
      cmsg->cmsg_len = CMSG_LEN(sizeof(int));
      std::memcpy(CMSG_DATA(cmsg), &fd_, sizeof(int));
@@ -726,7 +748,7 @@
    std::atomic<bool> running_{false};
    std::thread worker_;
  };
-@@ -251,27 +277,50 @@
+@@ -251,27 +286,50 @@
   * the FD, and stops the Unix socket server.
   */
  struct VmmFdBlockState {
@@ -786,7 +808,7 @@
    int shareable_fd = -1;
    std::string uuid;
    std::unique_ptr<UnixFdServer> server;
-@@ -308,8 +357,11 @@
+@@ -308,8 +366,11 @@
    }
  
    const uint64_t aligned_size = align_up(frame_size_bytes, granularity);
@@ -799,7 +821,7 @@
      state->allocation_size = aligned_size;
  
      CUdeviceptr address = 0;
-@@ -343,6 +395,7 @@
+@@ -343,6 +404,7 @@
        return false;
      }
  
@@ -807,7 +829,7 @@
      CUmemAccessDesc access_desc{};
      access_desc.location = prop.location;
      // Allow both read and write so publishers/subscribers can update content.
-@@ -370,9 +423,14 @@
+@@ -370,9 +432,14 @@
        return false;
      }
      if (state->shareable_fd >= 0) {
@@ -825,7 +847,7 @@
        }
      }
  
-@@ -395,17 +453,23 @@
+@@ -395,17 +462,23 @@
      // Store the socket path so subscribers know which socket to contact.
      block.vmm_socket_path = socket_path;
      block.device_ptr = reinterpret_cast<void*>(state->address);
@@ -853,8 +875,18 @@
  }  // namespace ros2_cuda_ipc_core::backend
 --- a/ros2_cuda_ipc_core/src/backend/memory_importer.cpp
 +++ b/ros2_cuda_ipc_core/src/backend/memory_importer.cpp
-@@ -12,14 +12,30 @@
+@@ -4,22 +4,41 @@
+ #include "ros2_cuda_ipc_core/backend/memory_importer.hpp"
+
+ #include <fcntl.h>
++#include <poll.h>
+ #include <rcutils/logging_macros.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+
  #include <cerrno>
++#include <chrono>
  #include <cstring>
  #include <optional>
 +#include <limits>
@@ -862,6 +894,7 @@
  
  #include "ros2_cuda_ipc_core/detail/cuda_util.hpp"
 -#include "ros2_cuda_ipc_core/detail/posix_error.hpp"
++#include "ros2_cuda_ipc_core/backend/socket_path.hpp"
  
  namespace ros2_cuda_ipc_core::backend {
  
@@ -885,18 +918,52 @@
  
  std::size_t align_up_size(std::size_t value, std::size_t alignment) {
    if (alignment == 0) {
-@@ -29,40 +45,48 @@
+@@ -29,41 +48,96 @@
    if (remainder == 0) {
      return value;
    }
 -  return value + alignment - remainder;
+-}
+-
 +  const auto addition = alignment - remainder;
 +  return value > std::numeric_limits<std::size_t>::max() - addition
 +             ? 0 : value + addition;
- }
- 
++}
++
++// All waits share one deadline, including repeated interrupted system calls.
++bool wait_for_socket(int socket, short events,
++                     std::chrono::steady_clock::time_point deadline) {
++  while (true) {
++    const auto remaining = deadline - std::chrono::steady_clock::now();
++    if (remaining <= std::chrono::steady_clock::duration::zero()) return false;
++    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
++        remaining + std::chrono::milliseconds(1)).count();
++    pollfd descriptor{socket, events, 0};
++    const int result = ::poll(&descriptor, 1, static_cast<int>(milliseconds));
++    if (result > 0) return !(descriptor.revents & POLLNVAL);
++    if (result == 0 || errno != EINTR) return false;
++  }
++}
++
++bool valid_socket_path(const std::string& path) {
++  constexpr std::string_view prefix = "/tmp/cuda_memory_pool_";
++  constexpr std::string_view suffix = ".sock";
++  if (path.size() != prefix.size() + 36 + suffix.size() ||
++      path.compare(0, prefix.size(), prefix) != 0 ||
++      path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
++  try {
++    return build_socket_path(path.substr(prefix.size(), 36)) == path;
++  } catch (const std::invalid_argument&) {
++    return false;
++  }
++}
++
 +// The caller owns the returned FD and must close it after import or failure.
  std::optional<int> request_fd_from_publisher(const std::string& path) {
++  if (!valid_socket_path(path)) {
++    RCUTILS_LOG_WARN_NAMED("ros2_cuda_ipc_core.backend.vmm_fd", "Invalid VMM socket path");
++    return std::nullopt;
++  }
    int sock = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
    if (sock < 0) {
      if (errno == EINVAL || errno == EPROTOTYPE) {
@@ -926,6 +993,12 @@
 +  }
 +
 +  ScopedFd socket_owner(sock);
++  const int flags = fcntl(sock, F_GETFL);
++  if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) {
++    RCUTILS_LOG_WARN_NAMED("ros2_cuda_ipc_core.backend.vmm_fd",
++                         "nonblocking request socket setup failed: errno=%d", errno);
++    return std::nullopt;
++  }
    sockaddr_un addr{};
    addr.sun_family = AF_UNIX;
    if (path.size() >= sizeof(addr.sun_path)) {
@@ -935,17 +1008,29 @@
      return std::nullopt;
    }
    std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
++  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
    if (::connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-     RCUTILS_LOG_WARN_NAMED(
+-    RCUTILS_LOG_WARN_NAMED(
 -        "ros2_cuda_ipc_core.backend.vmm_fd", "connect(%s) failed: %s",
 -        path.c_str(), ros2_cuda_ipc_core::detail::errno_to_string().c_str());
 -    ::close(sock);
-+        "ros2_cuda_ipc_core.backend.vmm_fd", "connect(%s) failed: errno=%d",
-+        path.c_str(), errno);
-     return std::nullopt;
+-    return std::nullopt;
++    // AF_UNIX backlog exhaustion returns EAGAIN without starting a connection;
++    // reject it immediately instead of spinning on a perpetually writable FD.
++    if (errno != EINPROGRESS || !wait_for_socket(sock, POLLOUT, deadline)) {
++      RCUTILS_LOG_WARN_NAMED("ros2_cuda_ipc_core.backend.vmm_fd",
++                           "connect(%s) failed or timed out", path.c_str());
++      return std::nullopt;
++    }
++    int error = 0;
++    socklen_t size = sizeof(error);
++    if (::getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &size) < 0 || error != 0) {
++      return std::nullopt;
++    }
    }
  
-@@ -74,31 +98,56 @@
+   char buf = 0;
+@@ -74,31 +148,65 @@
    msg.msg_iovlen = 1;
    msg.msg_control = cmsg_buf;
    msg.msg_controllen = sizeof(cmsg_buf);
@@ -968,7 +1053,16 @@
 -    return std::nullopt;
 -  }
 -
-+  const ssize_t received = ::recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
++  ssize_t received;
++  do {
++    if (!wait_for_socket(sock, POLLIN, deadline)) {
++      RCUTILS_LOG_WARN_NAMED("ros2_cuda_ipc_core.backend.vmm_fd",
++                           "FD reply failed or timed out: %s", path.c_str());
++      return std::nullopt;
++    }
++    msg.msg_controllen = sizeof(cmsg_buf);
++    received = ::recvmsg(sock, &msg, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
++  } while (received < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
 +  if (received < 0) {
 +    RCUTILS_LOG_WARN_NAMED(
 +        "ros2_cuda_ipc_core.backend.vmm_fd", "recvmsg on %s failed: errno=%d",
@@ -1026,7 +1120,7 @@
      return std::nullopt;
    }
    return fd;
-@@ -108,7 +157,8 @@
+@@ -108,7 +216,8 @@
  
  std::optional<ImportedResources> VmmFdMemoryImporter::import(
      const ros2_cuda_ipc_msgs::msg::BufferCore& msg,
@@ -1036,7 +1130,7 @@
    const std::string& socket_path = msg.vmm_socket_path;
    if (socket_path.size() >= sizeof(sockaddr_un::sun_path)) {
      RCUTILS_LOG_WARN_NAMED("ros2_cuda_ipc_core.backend.vmm_fd",
-@@ -122,13 +172,13 @@
+@@ -122,13 +231,13 @@
      return std::nullopt;
    }
  
@@ -1051,7 +1145,7 @@
      return std::nullopt;
    }
    auto context = std::move(context_result).value();
-@@ -137,20 +187,32 @@
+@@ -137,20 +246,32 @@
      RCUTILS_LOG_WARN_NAMED("ros2_cuda_ipc_core.backend.vmm_fd",
                             "Failed to activate CUDA context: %s",
                             guard_result.error().to_string().c_str());
@@ -1088,7 +1182,7 @@
    if (cu_res != CUDA_SUCCESS) {
      RCUTILS_LOG_WARN_NAMED(
          "ros2_cuda_ipc_core.backend.vmm_fd",
-@@ -172,15 +234,12 @@
+@@ -172,15 +293,12 @@
          "ros2_cuda_ipc_core.backend.vmm_fd",
          "cuMemGetAllocationGranularity failed: %s",
          ros2_cuda_ipc_core::detail::cu_result_to_string(cu_res).c_str());
@@ -1105,7 +1199,7 @@
  
    cu_res = cuMemAddressReserve(&imported.vmm_address, imported.allocation_size,
                                 0, 0, 0);
-@@ -188,7 +247,6 @@
+@@ -188,7 +306,6 @@
      RCUTILS_LOG_WARN_NAMED(
          "ros2_cuda_ipc_core.backend.vmm_fd", "cuMemAddressReserve failed: %s",
          ros2_cuda_ipc_core::detail::cu_result_to_string(cu_res).c_str());
@@ -1113,7 +1207,7 @@
      return std::nullopt;
    }
  
-@@ -198,11 +256,10 @@
+@@ -198,11 +315,10 @@
      RCUTILS_LOG_WARN_NAMED(
          "ros2_cuda_ipc_core.backend.vmm_fd", "cuMemMap failed: %s",
          ros2_cuda_ipc_core::detail::cu_result_to_string(cu_res).c_str());
@@ -1129,7 +1223,7 @@
    CUmemAccessDesc access_desc{};
    access_desc.location = prop.location;
    access_desc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-@@ -212,9 +269,6 @@
+@@ -212,9 +328,6 @@
      RCUTILS_LOG_WARN_NAMED(
          "ros2_cuda_ipc_core.backend.vmm_fd", "cuMemSetAccess failed: %s",
          ros2_cuda_ipc_core::detail::cu_result_to_string(cu_res).c_str());
@@ -1139,7 +1233,7 @@
      return std::nullopt;
    }
  
-@@ -225,14 +279,18 @@
+@@ -225,14 +338,18 @@
                             ros2_cuda_ipc_core::detail::CudaDriverError(cu_res)
                                 .to_string()
                                 .c_str());
@@ -1162,7 +1256,7 @@
  }
  
  bool release_imported_resources(const ImportedResources& imported) noexcept {
-@@ -244,39 +302,29 @@
+@@ -244,39 +361,29 @@
    if (!guard_result) {
      RCUTILS_LOG_ERROR_NAMED(
          "ros2_cuda_ipc_core.backend.vmm_fd",

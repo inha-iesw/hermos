@@ -8,7 +8,15 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[3]
-G3 = ROOT / 'build/hermos/repair-probe/phase4_gpu_core_probe/repair/g3_transport_peer'
+
+def cpp_transport_peer():
+    """Resolve the C++ peer from the probe installation selected by the overlay."""
+    from ament_index_python.packages import get_package_prefix
+    prefix = Path(get_package_prefix('phase4_gpu_core_probe'))
+    executable = prefix / 'lib/phase4_gpu_core_probe/g3_transport_peer'
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise RuntimeError(f'rebuild and source the current GPU probe installation: {executable}')
+    return executable
 
 
 def launcher_argv(factory, *arguments, blocks=0, block_bytes=64, max_reads=2,
@@ -55,7 +63,7 @@ def environment():
 
 def peer(language, role, topic, dtype='uint8'):
     if language == 'cpp':
-        argv = [str(G3), role, topic, '1']
+        argv = [str(cpp_transport_peer()), role, topic, '1']
     else:
         argv = launcher_argv('tensor_peer:factory', role, topic, dtype,
                              blocks=1 if role == 'publisher' else 0)

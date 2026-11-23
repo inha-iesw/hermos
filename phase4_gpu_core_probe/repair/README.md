@@ -28,10 +28,11 @@ The original rejection diagnostics and upstream baseline are preserved in
 `0e8933c8e58ffa7f1240a4c9efda3a2b84e5398c` with GNU patch, zero fuzz, and verifies
 every resulting source file. It neither modifies the pristine tree nor invokes
 Git. The MIT core patch is `patches/core-lifecycle.patch`, SHA256
-`e500ce18ffead8ad657739a3ec090ea2ca202aef540d4ec568acac52f88ac5f4`
-(23 patched core files, 140 reconstructed sources). Two core files changed from
-the §34–35 baseline; the corrected revision and verification are recorded in
-EVIDENCE §36.
+`ed03acea128ea3abcf2a9aafa5bb256ce56ac35b0ba22ca492d68f1aa6557dd6`
+(23 patched core files, 140 reconstructed sources). EVIDENCE §36 records the
+earlier device-verified revision. The current FD deadline, path-validation and
+accept-backoff corrections have host transport coverage in
+`test_fd_transport_host`; device acceptance has not been rerun for this patch.
 
 The existing CUDA VMM allocation/import, SCM_RIGHTS FD transfer and IPC event
 engine remain in use. C++ API changes require rebuilding native consumers:
@@ -86,6 +87,12 @@ contract, not hardware-enforced read-only access inherited from the CPU heap.
   allocation and ready event again; retry after a real `BufferMapper::map()` bind
   failure repeats that import. This resource-bound policy has an unmeasured cost.
 - FD replies must contain exactly one SCM_RIGHTS descriptor without `MSG_CTRUNC`.
+  Requests accept only `/tmp/cuda_memory_pool_<UUID>.sock` paths and share one
+  monotonic one-second connect/receive deadline. Full listen queues reject
+  immediately. A timeout returns ordinary read rejection and releases admission;
+  it does not poison an otherwise healthy mapper. This validates the path format,
+  not the sender identity; the existing trusted-peer access policy is unchanged.
+  Persistent accept errors back off for 50 ms and log at most once per second.
   Invalid replies return every installed FD before CUDA context acquisition, including
   descriptors placed in ancillary alignment padding. The accepted single FD
   remains scoped through context acquisition and is closed after the import call.
@@ -238,6 +245,13 @@ The tracked `session/run_device.py` requires an absolute, unused stage and a
 nonempty command. It verifies the artifact/source manifests before loading its
 module, waits for zero device holders before one normal unload attempt, and
 preserves test and teardown results separately. Teardown failure returns 70.
+Commands have a one-hour deadline; set the positive, finite
+`RCLPY_HERMOS_DEVICE_TIMEOUT_SECONDS` value to change it. A deadline returns 124;
+INT/TERM returns 128 plus the signal number after cleanup. The runner starts an
+owned process group and requests SIGINT, then SIGTERM, then SIGKILL if necessary,
+allowing 180 seconds for each graceful phase. It never signals an unrelated group
+or unloads before its command is reaped and module references reach zero. Both
+pre-existing `hermos` and legacy `agnocast` modules must remain unchanged.
 Set `RCLPY_HERMOS_DEVICE_BUNDLE` to an absolute fresh bundle directory to select
 an alternative to `build/hermos/device-arm64`; the same manifest/hash checks
 apply. The runner passes that bundle's module to TLD via `RCLPY_HERMOS_KMOD`.

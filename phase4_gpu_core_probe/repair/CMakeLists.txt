@@ -88,6 +88,7 @@ target_link_libraries(test_gpu_descriptor ${rclpy_hermos_gpu_msgs_TARGETS})
 
 enable_language(CUDA)
 add_executable(g3_transport_peer transport/peer.cpp transport/checksum.cu)
+install(TARGETS g3_transport_peer DESTINATION lib/${PROJECT_NAME})
 add_executable(g3_cleanup_peer transport/peer.cpp transport/checksum.cu
   test/cleanup/import_failure.cpp test/transport/fd_reply_failure.cpp)
 foreach(_peer g3_transport_peer g3_cleanup_peer)
@@ -214,6 +215,15 @@ ament_add_gtest(test_fd_receive test/transport/test_fd_receive.cpp TIMEOUT 30)
 target_compile_features(test_fd_receive PRIVATE cxx_std_17)
 target_link_libraries(test_fd_receive
   ros2_cuda_ipc_core::ros2_cuda_ipc_core CUDA::cudart ${CMAKE_DL_LIBS})
+
+# Compile the actual private transport, but never initialise CUDA in these tests.
+ament_add_gtest(test_fd_transport_host test/transport/test_fd_transport_host.cpp TIMEOUT 10)
+target_compile_features(test_fd_transport_host PRIVATE cxx_std_17)
+target_include_directories(test_fd_transport_host PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../build/g3/repaired/ros2_cuda_ipc/ros2_cuda_ipc_core/src")
+target_link_libraries(test_fd_transport_host ros2_cuda_ipc_core::ros2_cuda_ipc_core)
+target_link_options(test_fd_transport_host PRIVATE
+  "-Wl,--wrap=socket" "-Wl,--wrap=accept" "-Wl,--wrap=poll")
 foreach(_symbol recvmsg cuDevicePrimaryCtxRetain cuMemImportFromShareableHandle
     cuCtxPushCurrent_v2 cuCtxPopCurrent_v2 cuDevicePrimaryCtxRelease_v2)
   target_link_options(test_fd_receive PRIVATE "-Wl,--export-dynamic-symbol=${_symbol}")

@@ -78,6 +78,13 @@ Publisher (`pub`):
 /usr/bin/python3 -u -m rclpy_hermos_gpu.launch --blocks 4 --block-bytes 4096 --max-reads 8 --max-message-bytes 4096 tensor_app:factory pub
 ```
 
+발행된 block은 GPU 작업과 reader가 끝나도 100 ms 재사용 유예를 지킵니다.
+따라서 지속 발행률의 이상적인 상한은 `blocks / 0.1초`이며, 위 4-block 예제는
+40 Hz를 넘겨 지속할 수 없습니다. 순간 발행은 비어 있는 block 수만큼 가능하지만,
+GPU 작업이나 reader가 오래 유지되면 더 낮은 발행률에서도 pool이 찰 수 있습니다.
+예제에서 `GPU pool full` 예외를 처리하지 않으면 peer가 실패로 종료되므로,
+실제 앱은 필요한 용량을 정하고 다음 발행을 늦추거나 건너뛰는 처리를 해야 합니다.
+
 Subscriber (`sub`):
 
 ```text

@@ -1,10 +1,12 @@
 """Host-only teardown regression; every subprocess and module state is simulated."""
 
 import hashlib
+import ast
 import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import stat
 import subprocess
 import sys
@@ -19,6 +21,8 @@ RUNNER = Path(__file__).with_name('run_device.py')
 MODULE = '/sys/module/hermos_rclpy'
 HOST_RUN = subprocess.run
 HOST_POPEN = subprocess.Popen
+HOST_KILLPG = os.killpg
+HOST_WAITID = os.waitid
 
 
 def test_optimized_python_is_rejected_before_any_session_side_effect(monkeypatch, tmp_path):
@@ -38,6 +42,8 @@ def block_unmocked_processes(monkeypatch):
 
     for name in ('run', 'check_output', 'Popen'):
         monkeypatch.setattr(subprocess, name, blocked)
+    monkeypatch.setattr(os, 'killpg', blocked)
+    monkeypatch.setattr(os, 'waitid', blocked)
     for name in ('read_text', 'read_bytes'):
         original = getattr(Path, name)
         def guarded_read(path, *args, _read=original, **kwargs):
@@ -52,7 +58,9 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
                   accessible=True, group_change=True, device_mode='0660',
                   bundle=None, preloaded=False, wrong_device=False,
                   module_name='hermos_rclpy', module_mode='0660', grant_effective=True,
-                  host_versions=('preexisting-srcversion', 'preexisting-srcversion')):
+                  host_versions=('preexisting-srcversion', 'preexisting-srcversion'),
+                  legacy_versions=(None, None), stall=False, interrupt=None,
+                  exit_on_signal=signal.SIGINT, interrupt_load=None, lost_identity=False):
     stage = tmp_path / 'session'
     if reuse:
         stage.mkdir()
@@ -68,12 +76,15 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
         'artifacts': {'kmod/hermos_rclpy.ko': {
             'sha256': hashlib.sha256(artifact).hexdigest(),
             'bytes': len(artifact), 'elf_machine': 183}}}
-    source = {'loaded_agnocast_srcversion': 'preexisting-srcversion',
+    source = {'loaded_hermos_srcversion': 'preexisting-srcversion',
               'simulated-source': hashlib.sha256(source_data).hexdigest()}
+    if legacy_versions[0] is not None:
+        source['loaded_agnocast_srcversion'] = legacy_versions[0]
     counts = list(counts)
     state = {'loaded': preloaded, 'time': 0.0, 'last_count': None, 'calls': [],
              'accessible': accessible,
-             'host_version': host_versions[0]}
+             'host_version': host_versions[0], 'legacy_version': legacy_versions[0], 'signals': [],
+             'child_exited': False, 'reaped': False}
     read_text = Path.read_text
     read_bytes = Path.read_bytes
     glob = Path.glob
@@ -82,6 +93,8 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
     access = os.access
 
     def simulated_text(path, *args, **kwargs):
+        if str(path) == '/proc/987654/stat':
+            return f'987654 (mock-test) {"Z" if state["child_exited"] else "S"} 1 987654 987654'
         if path == artifact_root / 'artifacts.json':
             return json.dumps(manifest)
         if path == artifact_root / 'source-before.json':
@@ -96,13 +109,17 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
             return '240:0'
         if str(path) == '/sys/class/hermos_rclpy_class/hermos_rclpy/uevent':
             return f'DEVNAME=hermos_rclpy\nDEVMODE={device_mode}\n'
-        if str(path) == '/sys/module/agnocast/srcversion':
+        if str(path) == '/sys/module/hermos/srcversion':
             if state['host_version'] is None:
                 raise FileNotFoundError(str(path))
             return state['host_version']
+        if str(path) == '/sys/module/agnocast/srcversion':
+            return state['legacy_version']
         return read_text(path, *args, **kwargs)
 
     def simulated_bytes(path):
+        if str(path) == '/proc/987654/stat':
+            return simulated_text(path).encode()
         if path == artifact_root / 'kmod/hermos_rclpy.ko':
             return artifact + b'corrupt' if corrupt else artifact
         if path == ROOT / 'simulated-source':
@@ -110,6 +127,8 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
         return read_bytes(path)
 
     def simulated_glob(path, pattern):
+        if str(path) == '/proc' and pattern == '[0-9]*/stat':
+            return iter([Path('/proc/987654/stat')])
         if str(path) in ('/tmp', '/dev/shm'):
             return iter(())
         return glob(path, pattern)
@@ -117,17 +136,22 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
     def simulated_exists(path):
         if str(path) in (MODULE, '/dev/hermos_rclpy'):
             return state['loaded']
-        if str(path) == '/sys/module/agnocast':
+        if str(path) == '/sys/module/hermos':
             return state['host_version'] is not None
+        if str(path) == '/sys/module/agnocast':
+            return state['legacy_version'] is not None
         return exists(path)
 
     def simulated_run(command, **kwargs):
         # No subprocess can escape this dispatch: an unexpected command fails.
         if command[:3] == ['sudo', '-n', 'insmod']:
+            assert kwargs['start_new_session'] is True
             assert command[3:] == [str(artifact_root / 'kmod/hermos_rclpy.ko')]
             assert not state['loaded']
             state['calls'].append('insmod')
             state['loaded'] = True
+            if interrupt_load is not None:
+                signal.getsignal(interrupt_load)(interrupt_load, None)
             return SimpleNamespace(returncode=0)
         if command[:3] == ['sudo', '-n', 'chgrp']:
             assert command == ['sudo', '-n', 'chgrp', str(os.getgid()), '/dev/hermos_rclpy']
@@ -140,6 +164,7 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
         if command == ['sudo', '-n', 'rmmod', 'hermos_rclpy']:
             state['calls'].append('rmmod')
             assert state['last_count'] == 0, 'unload attempted while device is held'
+            assert 'test' not in state['calls'] or state['reaped']
             if removal == 'oserror':
                 raise OSError('simulated rmmod launch failure')
             if removal == 0:
@@ -150,10 +175,45 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
         assert command == ['mock-test'], command
         state['calls'].append('test')
         state['host_version'] = host_versions[1]
+        state['legacy_version'] = legacy_versions[1]
         state['test_env'] = kwargs.get('env', {})
         if execute:
             execute(stage, kwargs)
         return SimpleNamespace(returncode=test_code)
+
+    class TestProcess:
+        pid = 987654
+        returncode = None
+
+        def __init__(self, command, **kwargs):
+            assert command == ['mock-test'] and kwargs.pop('start_new_session') is True
+            simulated_run(command, **kwargs)
+            self.interrupted = False
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout):
+            assert state['child_exited'], 'leader reaped before process-group cleanup'
+            state['reaped'] = True
+            self.returncode = -state['signals'][-1] if state['signals'] else test_code
+            return self.returncode
+
+    def signal_group(pid, number):
+        assert pid == TestProcess.pid
+        state['signals'].append(number)
+        if number == exit_on_signal:
+            state['child_exited'] = True
+
+    def waitid(kind, pid, flags):
+        assert kind == os.P_PID and pid == TestProcess.pid and flags & os.WNOWAIT
+        if lost_identity:
+            raise ChildProcessError('injected external reap')
+        if interrupt is not None:
+            signal.getsignal(interrupt)(interrupt, None)
+        elif not stall:
+            state['child_exited'] = True
+        return SimpleNamespace(si_pid=pid) if state['child_exited'] else None
 
     def simulated_output(command, **kwargs):
         assert command[:2] == ['modinfo', '-F'], command
@@ -186,6 +246,9 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
         patch.setattr(os, 'access', lambda path, mode: state['accessible']
                       if str(path) == '/dev/hermos_rclpy' else access(path, mode))
         patch.setattr(subprocess, 'run', simulated_run)
+        patch.setattr(subprocess, 'Popen', TestProcess)
+        patch.setattr(os, 'killpg', signal_group)
+        patch.setattr(os, 'waitid', waitid)
         patch.setattr(subprocess, 'check_output', simulated_output)
         patch.setattr(time, 'monotonic', lambda: state['time'])
         patch.setattr(time, 'sleep', advance)
@@ -201,6 +264,136 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
     text = record_path.read_text() if record_path.exists() else None
     record = json.loads(text) if text and not reuse else None
     return outcome, record, state, stage
+
+
+@pytest.mark.parametrize('timeout', ['0', '-1', 'nan', 'inf', 'bad'])
+def test_invalid_timeout_fails_before_stage_or_module_operations(monkeypatch, tmp_path, timeout):
+    monkeypatch.setenv('RCLPY_HERMOS_DEVICE_TIMEOUT_SECONDS', timeout)
+    outcome, record, state, stage = run_simulated(monkeypatch, tmp_path)
+    assert isinstance(outcome, ValueError)
+    assert not stage.exists() and record is None and not state['calls']
+
+
+def test_command_timeout_reaps_owned_group_before_unloading(monkeypatch, tmp_path):
+    monkeypatch.setenv('RCLPY_HERMOS_DEVICE_TIMEOUT_SECONDS', '0.2')
+    outcome, record, state, _ = run_simulated(monkeypatch, tmp_path, stall=True)
+    assert outcome == 124 and record['command_stop_reason'] == 'timeout'
+    assert state['signals'] == [signal.SIGINT]
+    assert state['calls'] == ['insmod', 'test', 'rmmod']
+    assert record['owned_module_unloaded']
+
+
+@pytest.mark.parametrize('number', [signal.SIGINT, signal.SIGTERM])
+def test_runner_signal_requests_owned_command_cleanup_and_records_result(monkeypatch, tmp_path, number):
+    outcome, record, state, _ = run_simulated(monkeypatch, tmp_path, interrupt=number)
+    assert outcome == 128 + number
+    assert record['command_stop_reason'] == 'signal' and record['interrupt_signal'] == number
+    assert state['signals'] == [signal.SIGINT] and record['owned_module_unloaded']
+
+
+def test_stalled_cleanup_escalates_only_the_owned_process_group(monkeypatch, tmp_path):
+    outcome, record, state, _ = run_simulated(
+        monkeypatch, tmp_path, interrupt=signal.SIGTERM, exit_on_signal=signal.SIGKILL)
+    assert outcome == 143
+    assert state['signals'] == [signal.SIGINT, signal.SIGTERM, signal.SIGKILL]
+    assert record['owned_module_unloaded']
+
+
+def test_unreaped_owned_command_prevents_module_unload(monkeypatch, tmp_path):
+    outcome, record, state, _ = run_simulated(
+        monkeypatch, tmp_path, interrupt=signal.SIGTERM, exit_on_signal=None)
+    assert outcome == 70 and not record['test_process_reaped']
+    assert state['calls'] == ['insmod', 'test']
+    assert not record['owned_module_unloaded']
+
+
+def test_lost_leader_identity_never_signals_numeric_group_or_unloads(monkeypatch, tmp_path):
+    outcome, record, state, _ = run_simulated(monkeypatch, tmp_path, lost_identity=True)
+    assert outcome == 70 and not record['test_process_reaped']
+    assert not state['signals'] and state['calls'] == ['insmod', 'test']
+
+
+def test_signal_during_isolated_load_waits_for_ownership_then_unloads(monkeypatch, tmp_path):
+    outcome, record, state, _ = run_simulated(monkeypatch, tmp_path, interrupt_load=signal.SIGTERM)
+    assert outcome == 143 and record['interrupt_signal'] == signal.SIGTERM
+    assert state['calls'] == ['insmod', 'rmmod'] and not state['signals']
+
+
+def test_real_owned_command_timeout_reaps_without_running_device_entry(monkeypatch, tmp_path):
+    # Load only the tested helper, never the privileged runner entry point.
+    tree = ast.parse(RUNNER.read_text())
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and
+                 node.name in ('run_test', 'live_process_group')]
+    namespace = dict(subprocess=subprocess, time=time, os=os, signal=signal, Path=Path)
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(RUNNER), 'exec'), namespace)
+    monkeypatch.setattr(subprocess, 'Popen', HOST_POPEN)
+    monkeypatch.setattr(os, 'killpg', HOST_KILLPG)
+    monkeypatch.setattr(os, 'waitid', HOST_WAITID)
+    record = {}
+    with (tmp_path / 'owned-command.log').open('w') as log:
+        result = namespace['run_test'](
+            [sys.executable, '-c', 'import time; time.sleep(30)'], log,
+            dict(os.environ), 0.5, [], record)
+    assert result == 124 and record['test_process_reaped']
+    assert record['command_stop_signals'] == [signal.SIGINT]
+
+
+@pytest.mark.parametrize('group,expected', [(321, True), (123, False)])
+def test_process_group_inventory_accepts_non_utf8_comm(monkeypatch, group, expected):
+    tree = ast.parse(RUNNER.read_text())
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and
+                    node.name == 'live_process_group')
+    namespace = dict(Path=Path)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(RUNNER), 'exec'), namespace)
+    monkeypatch.setattr(Path, 'glob', lambda path, pattern: [Path('/proc/999999/stat')])
+    monkeypatch.setattr(Path, 'read_bytes', lambda path: b'999999 (name_\xff) x) S 1 321 321')
+    assert namespace['live_process_group'](group) is expected
+
+
+@pytest.mark.parametrize('normal_exit', [False, True])
+def test_group_cleanup_outlives_leader_and_terminates_sigint_ignoring_child(
+        monkeypatch, tmp_path, normal_exit):
+    tree = ast.parse(RUNNER.read_text())
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and
+                 node.name in ('run_test', 'live_process_group')]
+    # Accelerate only the helper's clock so escalation uses a short test grace.
+    start = time.monotonic()
+    clock = SimpleNamespace(monotonic=lambda: (time.monotonic() - start) * 1000,
+                            sleep=time.sleep)
+    namespace = dict(subprocess=subprocess, time=clock, os=os, signal=signal, Path=Path)
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(RUNNER), 'exec'), namespace)
+    monkeypatch.setattr(subprocess, 'Popen', HOST_POPEN)
+    monkeypatch.setattr(os, 'killpg', HOST_KILLPG)
+    monkeypatch.setattr(os, 'waitid', HOST_WAITID)
+    code = '''import os, signal, time
+if os.fork() == 0:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    print(os.getpid(), flush=True)
+    time.sleep(3)
+else:
+    time.sleep(0.1 if NORMAL_EXIT else 3)
+'''.replace('NORMAL_EXIT', repr(normal_exit))
+    record = {}
+    output = tmp_path / 'group.log'
+    with output.open('w') as log:
+        result = namespace['run_test']([sys.executable, '-c', code], log,
+                                      dict(os.environ), 500, [], record)
+    assert result == (0 if normal_exit else 124)
+    assert record['test_process_reaped']
+    assert record['command_stop_signals'] == [signal.SIGINT, signal.SIGTERM]
+    pid = int(output.read_text().splitlines()[0])
+    try:
+        assert Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] in ('Z', 'X')
+    except FileNotFoundError:
+        pass
+
+
+@pytest.mark.parametrize('after', [None, 'changed'])
+def test_legacy_module_change_also_fails_teardown(monkeypatch, tmp_path, after):
+    outcome, record, state, _ = run_simulated(
+        monkeypatch, tmp_path, legacy_versions=('legacy-srcversion', after))
+    assert outcome == 70 and not record['preexisting_module_preserved']
+    assert record['source_identity_files'] == 1
 
 
 def test_inaccessible_owned_device_gets_test_group_before_command(monkeypatch, tmp_path):
@@ -353,8 +546,8 @@ def test_absent_preexisting_module_stays_absent(monkeypatch, tmp_path):
         monkeypatch, tmp_path, host_versions=(None, None))
     assert outcome == 0
     assert state['calls'] == ['insmod', 'test', 'rmmod']
-    assert record['agnocast_srcversion'] is None
-    assert record['agnocast_srcversion_after'] is None
+    assert record['hermos_srcversion'] is None
+    assert record['hermos_srcversion_after'] is None
     assert record['preexisting_module_preserved'] is True
 
 
@@ -370,8 +563,8 @@ def test_preexisting_module_change_fails_teardown(monkeypatch, tmp_path, before,
     assert state['calls'] == ['insmod', 'test', 'rmmod']
     assert record['test_exit_code'] == 0
     assert record['owned_module_unloaded'] is True
-    assert record['agnocast_srcversion'] == before
-    assert record['agnocast_srcversion_after'] == after
+    assert record['hermos_srcversion'] == before
+    assert record['hermos_srcversion_after'] == after
     assert record['preexisting_module_preserved'] is False
 
 

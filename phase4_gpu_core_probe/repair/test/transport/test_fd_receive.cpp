@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "ros2_cuda_ipc_core/buffer_metadata/buffer_ref.hpp"
+#include "ros2_cuda_ipc_core/backend/socket_path.hpp"
 #include "ros2_cuda_ipc_core/detail/cuda_driver_context.hpp"
 #include "ros2_cuda_ipc_core/subscriber/buffer_mapper.hpp"
 
@@ -84,13 +85,13 @@ extern "C" int __wrap_socket(int domain, int type, int protocol)
 extern "C" int __real_fcntl(int fd, int command, ...);
 extern "C" int __wrap_fcntl(int fd, int command, ...)
 {
-  if (command == F_GETFD) {return __real_fcntl(fd, command);}
-  if (command != F_SETFD) {errno = EINVAL; return -1;}
+  if (command == F_GETFD || command == F_GETFL) {return __real_fcntl(fd, command);}
+  if (command != F_SETFD && command != F_SETFL) {errno = EINVAL; return -1;}
   va_list arguments;
   va_start(arguments, command);
   const int flags = va_arg(arguments, int);
   va_end(arguments);
-  if (observing && fd == request_socket) {
+  if (observing && fd == request_socket && command == F_SETFD) {
     ++set_flags_calls;
     if (request_failure == RequestFailure::SetFlags) {errno = EIO; return -1;}
   }
@@ -261,10 +262,11 @@ protected:
     socket_calls = set_flags_calls = 0;
     request_socket = -1;
     request_flags = -1;
-    char path[] = "/tmp/g3_fd_receive_XXXXXX";
-    ASSERT_NE(mkdtemp(path), nullptr);
-    directory_ = path;
-    msg_.vmm_socket_path = directory_ + "/reply.sock";
+    uuid_t value;
+    uuid_generate(value);
+    char uuid[37];
+    uuid_unparse_lower(value, uuid);
+    msg_.vmm_socket_path = ros2_cuda_ipc_core::backend::build_socket_path(uuid);
     source_ = open("/dev/null", O_RDONLY | O_CLOEXEC);
     ASSERT_GE(source_, 0);
     listener_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -298,7 +300,6 @@ protected:
     if (listener_ >= 0) {EXPECT_EQ(close(listener_), 0);}
     if (source_ >= 0) {EXPECT_EQ(close(source_), 0);}
     if (socket_owned_) {EXPECT_EQ(unlink(msg_.vmm_socket_path.c_str()), 0);}
-    if (!directory_.empty()) {EXPECT_EQ(rmdir(directory_.c_str()), 0);}
   }
 
   void expect_reply(Mapper & mapper, Reply reply, unsigned expected_retains)
@@ -386,7 +387,6 @@ private:
   int listener_ = -1;
   int source_ = -1;
   bool socket_owned_ = false;
-  std::string directory_;
   std::string name_;
   ros2_cuda_ipc_msgs::msg::BufferCore msg_;
   std::shared_ptr<Metadata> mapping_;
