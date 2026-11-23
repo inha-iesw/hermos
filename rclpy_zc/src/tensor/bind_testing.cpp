@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include "../subscriber/queue.hpp"
+#include "../subscriber/provenance.hpp"
 #include "../types/lease_root.hpp"
 #include "export.hpp"
 #include "rclpy_hermos/types/field_ops.hpp"
@@ -97,6 +98,13 @@ private:
 
 void bind_testing(py::module_ & module)
 {
+  module.def("_test_require_readonly_mapping", [](
+      std::uintptr_t root, std::size_t root_bytes,
+      std::uintptr_t data, std::size_t data_bytes) {
+      require_readonly_mapping(
+        reinterpret_cast<const void *>(root), root_bytes,
+        reinterpret_cast<const void *>(data), data_bytes);
+    });
   module.def("_test_tensor_live_managers", &live_managers);
   py::class_<TestTensorSubscription>(module, "_TestTensorSubscription")
   .def(py::init<std::string, std::size_t, std::size_t, std::size_t, bool>())

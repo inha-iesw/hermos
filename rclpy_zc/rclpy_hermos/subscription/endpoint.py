@@ -5,6 +5,7 @@ from threading import Lock, Thread
 
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 
+from .._native import ResourceBusy
 from .shutdown import discard_notifier, start_notifier
 
 
@@ -155,7 +156,7 @@ class Subscription:
         with self._state_lock:
             stats = self._handle.stats
             if stats.outstanding_leases or self._dispatching:
-                raise RuntimeError(
+                raise ResourceBusy(
                     "subscription close: active "
                     f"Lease/view={stats.outstanding_leases}, "
                     f"payload_bytes={stats.outstanding_payload_bytes}, "

@@ -9,6 +9,13 @@
 namespace rclpy_hermos
 {
 
+/** @brief Retryable operation blocked by an active loan, lease or exported alias. */
+class ResourceBusy : public std::runtime_error
+{
+public:
+  using std::runtime_error::runtime_error;
+};
+
 /** @brief Mutable SharedBuffer storage borrowed by a native publisher backend. */
 struct BorrowedStorage
 {
@@ -45,6 +52,15 @@ struct PublisherWorkerResult
   PublisherWorkerError error;
   std::exception_ptr failure;
 };
+
+/**
+ * @brief Rethrow a backend failure or classify a rejected worker command.
+ * @param[in] operation Non-null operation label for the exception message.
+ * @param[in] result Completed command retaining ownership of its exception.
+ * @return Normally when the command succeeded.
+ * @throws ResourceBusy if a live owner blocks a retryable command.
+ */
+void check_worker_result(const char * operation, const PublisherWorkerResult & result);
 
 /** @brief Completion of a worker borrow command. */
 struct PublisherBorrowResult

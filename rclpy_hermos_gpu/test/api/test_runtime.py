@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+from rclpy_hermos import ResourceBusy
 from rclpy_hermos_gpu import GpuRuntime
 from rclpy_hermos_gpu import runtime as runtime_module
 
@@ -168,18 +169,24 @@ def test_failed_initialisation_cannot_register_or_expose_runtime(runtime):
         native_class.initialise = original
 
 
-def test_busy_endpoint_prevents_producer_close(registered_runtime):
+@pytest.mark.parametrize('error', [ResourceBusy('active CPU descriptor'), RuntimeError('failed close')])
+def test_endpoint_error_prevents_producer_close(registered_runtime, error):
 
     class Endpoint:
         def _stop_for_shutdown(self):
             pass
 
         def close(self):
-            raise RuntimeError('active CPU descriptor')
+            raise error
 
     registered_runtime._endpoints.add(Endpoint())
-    with pytest.raises(RuntimeError, match='deadline'):
+    with pytest.raises(RuntimeError) as exc:
         registered_runtime.shutdown(timeout=0.001)
+    if isinstance(error, ResourceBusy):
+        assert 'deadline' in str(exc.value)
+        assert exc.value.__cause__ is error
+    else:
+        assert exc.value is error
     assert 'seal' in registered_runtime._native.events
     assert 'drain' not in registered_runtime._native.events
 

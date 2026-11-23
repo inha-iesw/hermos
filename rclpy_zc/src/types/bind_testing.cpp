@@ -19,6 +19,8 @@
 #include "lease_root.hpp"
 #include "../subscriber/queue.hpp"
 #include "rclpy_hermos/types/field_ops.hpp"
+#include "rclpy_hermos/bindings.hpp"
+#include "rclpy_hermos/runtime.hpp"
 
 namespace py = pybind11;
 namespace rclpy_hermos
@@ -172,8 +174,7 @@ Status create(void * node, const char *, std::size_t, NativeEndpoint * output) n
 
 void check(const PublisherWorkerResult & result)
 {
-  if (result.failure) {std::rethrow_exception(result.failure);}
-  if (result.error != PublisherWorkerError::kNone) {throw std::runtime_error("test worker busy");}
+  binding_detail::throw_worker_error("typed test publisher", result);
 }
 template<typename T>
 void inspect_array(py::dict & result, const char * name, const std::array<T, 2> & value)
@@ -323,7 +324,7 @@ public:
   std::size_t accounted_bytes() const {return accounted_;}
   void close()
   {
-    if (!queue_.drain_for_close()) {throw std::runtime_error("active root or view");}
+    if (!queue_.drain_for_close()) {throw ResourceBusy("active root or view");}
   }
 
 private:

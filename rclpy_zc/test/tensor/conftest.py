@@ -79,9 +79,10 @@ def subscription(shared_file):
     """Map another process's storage and require all native owners to close."""
     subscriptions = []
 
-    def create(*, count=4, retained=1000000, maximum=1000000, writable=False, name=None):
+    def create(*, count=4, retained=1000000, maximum=None, writable=False, name=None):
         endpoint = _native._TestTensorSubscription(
-            name or shared_file(), count, retained, maximum, writable)
+            name or shared_file(), count, retained,
+            retained if maximum is None else maximum, writable)
         subscriptions.append(endpoint)
         return endpoint
 

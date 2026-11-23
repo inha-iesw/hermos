@@ -179,7 +179,7 @@ def test_close_drains_queue_and_retries_after_active_view():
     view = lease.buffer
     lease.release()
     sub.push(2, b"34")
-    with pytest.raises(RuntimeError, match="Lease"):
+    with pytest.raises(_native.ResourceBusy, match="Lease"):
         sub.close()
     assert sub.stats.queued_leases == 0
     assert sub.stats.outstanding_leases == 1

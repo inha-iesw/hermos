@@ -34,6 +34,17 @@ def endpoints():
         assert trace['worker_only']
 
 
+def test_typed_busy_borrow_retries_after_the_active_root_is_cancelled(endpoints):
+    from rclpy_hermos import ResourceBusy
+
+    publisher, _ = endpoints()
+    with publisher.borrow_message():
+        with pytest.raises(ResourceBusy):
+            publisher.borrow_message()
+    with publisher.borrow_message() as message:
+        publisher.publish(message)
+
+
 @pytest.mark.parametrize('field,value,error', [
     ('flag', 1, TypeError), ('signed', True, TypeError),
     ('signed', 1.5, TypeError), ('signed', -(2**31) - 1, ValueError),

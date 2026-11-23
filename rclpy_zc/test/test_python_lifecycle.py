@@ -67,6 +67,14 @@ def test_publisher_retains_python_runtime_until_successful_close():
     assert native_runtime.created[0][3].close_calls == 1
 
 
+def test_shared_buffer_publisher_rejects_nul_before_native_creation():
+    native = _IdleRuntime()
+    runtime = runtime_for_test(native, object())
+    with pytest.raises(ValueError, match='NUL'):
+        runtime.create_publisher('/topic\0suffix', depth=1, max_payload_bytes=64)
+    assert native.created == []
+
+
 def test_successful_close_releases_process_global_python_keepalive(monkeypatch):
     native_runtime = _IdleRuntime()
     runtime = runtime_for_test(native_runtime, object())

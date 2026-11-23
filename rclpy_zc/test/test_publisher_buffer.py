@@ -59,6 +59,27 @@ def endpoint_factory():
             pass
 
 
+def test_busy_borrow_is_retryable_and_distinct_from_terminal_failure(endpoint_factory):
+    from rclpy_hermos import ResourceBusy
+
+    assert issubclass(ResourceBusy, RuntimeError)
+    publisher, _ = endpoint_factory()
+    first = publisher.borrow(8)
+    try:
+        with pytest.raises(ResourceBusy, match='busy'):
+            publisher.borrow(8)
+        with pytest.raises(ResourceBusy, match='busy'):
+            publisher.close()
+    finally:
+        first.cancel()
+    second = publisher.borrow(8)
+    second.cancel()
+    publisher.close()
+    with pytest.raises(RuntimeError) as error:
+        publisher.borrow(8)
+    assert not isinstance(error.value, ResourceBusy)
+
+
 def test_memoryview_metadata_address_and_terminal_invalidation(endpoint_factory):
     publisher, handle = endpoint_factory(32)
     loan = publisher.borrow(16)

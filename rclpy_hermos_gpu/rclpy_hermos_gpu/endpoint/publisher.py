@@ -1,5 +1,6 @@
 """Tensor publication reuses the typed metadata worker after GPU preparation."""
 
+from rclpy_hermos import ResourceBusy
 from rclpy_hermos.types.publisher import TypedPublisher
 
 from .metadata import fill_descriptor
@@ -41,9 +42,13 @@ class TensorPublisher:
             # Successful prepare commits the core publication. Descriptor failure must
             # not cancel or recycle that generation early.
             loan._terminal = True
-            with self._typed.borrow_message() as message:
-                fill_descriptor(message, descriptor)
-                self._typed.publish(message)
+            try:
+                with self._typed.borrow_message() as message:
+                    fill_descriptor(message, descriptor)
+                    self._typed.publish(message)
+            except ResourceBusy as error:
+                raise RuntimeError('GPU generation committed but descriptor publication '
+                                   'was blocked. This loan is terminal') from error
 
     def cancel(self, loan):
         """Safely cancel an unpublished loan owned by this endpoint."""
@@ -68,7 +73,7 @@ class TensorPublisher:
             self._closing = True
             self._gpu_runtime.poll()
             if self._gpu_runtime._native.owner_active(self._owner_id):
-                raise RuntimeError('GPU publisher close: active native owners; release and retry')
+                raise ResourceBusy('GPU publisher close: active native owners; release and retry')
             self._typed.close()
             self._closed = True
             self._gpu_runtime._remove_endpoint(self)

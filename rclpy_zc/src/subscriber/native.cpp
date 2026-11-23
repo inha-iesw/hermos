@@ -31,6 +31,7 @@
 #include "executor.hpp"
 #include "hermos/node/hermos_node.hpp"
 #include "rclpy_hermos_msgs/msg/shared_buffer.hpp"
+#include "rclpy_hermos/runtime.hpp"
 
 namespace rclpy_hermos
 {
@@ -398,7 +399,7 @@ void SubscriptionHandle::close()
   auto close_endpoint = [&impl, this]() {
       if (!state_->queue.drain_for_close()) {
         const auto stats = state_->queue.stats();
-        throw std::runtime_error(
+        throw ResourceBusy(
                 "subscription close: active Lease/view=" +
                 std::to_string(stats.outstanding_leases) + ", payload_bytes=" +
                 std::to_string(stats.outstanding_payload_bytes));

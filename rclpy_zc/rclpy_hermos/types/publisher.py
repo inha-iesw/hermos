@@ -14,7 +14,11 @@ class TypedPublisher:
         self._runtime_owner = runtime_owner
 
     def borrow_message(self):
-        """Borrow a default native root; prepare sizes before writing or exporting."""
+        """Borrow a root; prepare sizes before writing or exporting.
+
+        All publishers in this process share one active CPU loan. Overlapping borrows
+        raise ResourceBusy; publish or cancel the first loan before retrying.
+        """
         return Message(self._handle.borrow_message())
 
     def _root(self, message):

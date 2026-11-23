@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from rclpy_hermos import ResourceBusy
+
 
 @pytest.fixture
 def cpu_gpu_publishers(registered_runtime, monkeypatch):
@@ -72,7 +74,7 @@ def test_runtime_or_node_close_rejects_retained_gpu_publisher_owners(
         node._hermos_destroyed = False
         monkeypatch.setattr(RclpyNode, 'destroy_node', lambda _: events.append('base-node-close'))
         close = node.destroy_node
-    with pytest.raises(RuntimeError, match='active native owners'):
+    with pytest.raises(ResourceBusy, match='active native owners'):
         close()
     assert not cpu._closed
     assert 'cpu-runtime-close' not in events

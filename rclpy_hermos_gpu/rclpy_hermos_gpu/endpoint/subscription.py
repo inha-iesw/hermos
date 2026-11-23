@@ -1,5 +1,6 @@
 """Use the existing Waitable dispatcher with GPU descriptor-backed leases."""
 
+from rclpy_hermos import ResourceBusy
 from rclpy_hermos.subscription.typed import TypedSubscription
 
 from ..tensor.lease import TensorLease
@@ -26,7 +27,7 @@ class TensorSubscription(TypedSubscription):
         super()._check_idle()
         self._gpu_runtime.poll()
         if self._gpu_runtime._native.owner_active(self._owner_id):
-            raise RuntimeError('GPU subscription close: active native owners; release and retry')
+            raise ResourceBusy('GPU subscription close: active native owners; release and retry')
 
     def _finish_close(self):
         super()._finish_close()

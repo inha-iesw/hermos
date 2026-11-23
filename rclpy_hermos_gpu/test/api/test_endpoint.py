@@ -5,7 +5,9 @@ from contextlib import contextmanager
 
 import pytest
 
+from rclpy_hermos import ResourceBusy
 from rclpy_hermos_gpu.endpoint.publisher import TensorPublisher
+from rclpy_hermos_gpu.endpoint.subscription import TensorSubscription
 from rclpy_hermos_gpu.tensor.loan import TensorLoan
 
 
@@ -93,7 +95,7 @@ def test_endpoint_close_preserves_shared_mapper_until_runtime_shutdown(registere
                                 SimpleNamespace(_lifecycle_lock=registered_runtime._lock, _gpu_publishers=set()),
                                 gpu_runtime=registered_runtime)
     registered_runtime._native.active[publisher._owner_id] = 1
-    with pytest.raises(RuntimeError, match='active native owners'):
+    with pytest.raises(ResourceBusy, match='active native owners'):
         publisher.close()
     assert closed == []
     assert not registered_runtime._native.closing
@@ -102,6 +104,29 @@ def test_endpoint_close_preserves_shared_mapper_until_runtime_shutdown(registere
     assert closed == [True]
     assert publisher not in registered_runtime._endpoints
     assert not registered_runtime._native.closing
+
+
+def test_subscription_close_retries_after_gpu_owner_release(registered_runtime, monkeypatch):
+    from rclpy_hermos.subscription import typed
+
+    monkeypatch.setattr(typed, 'SubscriptionWaitable', lambda *_: SimpleNamespace(
+        guard=SimpleNamespace(destroy=lambda: None)))
+    node = SimpleNamespace(add_waitable=lambda _: None, remove_waitable=lambda _: None)
+    cpu = SimpleNamespace(_lifecycle_lock=registered_runtime._lock, _rclpy_node=node,
+                          _subscriptions=set())
+    handle = SimpleNamespace(wait_for_wake=lambda _: 0, prepare_close=lambda: None,
+                             clear_pending=lambda: None, close=lambda: None,
+                             stats=SimpleNamespace(outstanding_leases=0))
+    subscription = TensorSubscription(handle, lambda _: None, runtime_owner=cpu,
+                                      callback_group=None, gpu_runtime=registered_runtime)
+    cpu._subscriptions.add(subscription)
+    registered_runtime._native.active[subscription._owner_id] = 1
+    with pytest.raises(ResourceBusy, match='active native owners'):
+        subscription.close()
+    assert subscription in registered_runtime._endpoints and subscription in cpu._subscriptions
+    registered_runtime._native.active.clear()
+    subscription.close()
+    assert subscription not in registered_runtime._endpoints and subscription not in cpu._subscriptions
 
 
 def test_descriptor_retention_does_not_map_until_first_tensor_export(registered_runtime, monkeypatch):

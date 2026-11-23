@@ -33,6 +33,12 @@ def test_limits_cannot_be_mutated_after_validation():
         limits.max_messages = 0
 
 
+def test_per_message_limit_cannot_exceed_aggregate_retention():
+    with pytest.raises(ValueError, match='max_message_bytes.*max_retained_bytes'):
+        SubscriptionLimits(2, 1024, 1025)
+    assert SubscriptionLimits(2, 1024, 1024).max_message_bytes == 1024
+
+
 class ReadOwner:
     """Independent native-owner protocol oracle; mutation must not reach it."""
 

@@ -31,6 +31,23 @@ namespace
 using rclpy_hermos::SubscriberQueue;
 const std::uint8_t payload[]{1, 2, 3, 4, 5, 6, 7};
 
+TEST(SubscriberQueue, LargeCountLimitDoesNotPreallocateUnusedSlots)
+{
+  SubscriberQueue queue(std::numeric_limits<std::size_t>::max(), 7);
+  ASSERT_TRUE(queue.push({1, payload, 7, std::make_shared<int>(0)}));
+  auto lease = queue.take();
+  ASSERT_NE(lease, nullptr);
+  EXPECT_EQ(queue.stats().outstanding_leases, 1U);
+  lease->release();
+  EXPECT_TRUE(queue.drain_for_close());
+}
+
+TEST(SubscriberQueue, PerMessageLimitCannotExceedAggregateRetention)
+{
+  EXPECT_THROW(SubscriberQueue(2, 7, 8), std::invalid_argument);
+  EXPECT_NO_THROW(SubscriberQueue(2, 7, 7));
+}
+
 TEST(SubscriberQueue, WakeCoalescesUntilDrainFinishesAndRearmsAfterEmpty)
 {
   SubscriberQueue queue(4, 28);

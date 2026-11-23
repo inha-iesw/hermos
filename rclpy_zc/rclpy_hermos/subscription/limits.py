@@ -11,6 +11,8 @@ class SubscriptionLimits:
 
     Accounted bytes include the native root and dynamic capacities, not mapping or
     allocator overhead. Reservations survive callback return while any alias remains.
+    The per-message limit cannot exceed aggregate retention. Queue slots are allocated
+    as messages arrive, independently of the configured maximum count.
     """
 
     max_messages: int
@@ -25,3 +27,5 @@ class SubscriptionLimits:
                 raise TypeError(f'{name} must be an integer')
             if value <= 0 or value > sys.maxsize:
                 raise ValueError(f'{name} must be a positive Py_ssize_t')
+        if self.max_message_bytes > self.max_retained_bytes:
+            raise ValueError('max_message_bytes must not exceed max_retained_bytes')

@@ -183,8 +183,8 @@ class HermosRuntime:
         self._ensure_open()
         if not isinstance(topic, str):
             raise TypeError("topic must be a string")
-        if not topic:
-            raise ValueError("topic must not be empty")
+        if not topic or '\0' in topic:
+            raise ValueError("topic must be non-empty and contain no NUL")
         depth = _positive_integer("depth", depth)
         limit = _positive_integer("max_payload_bytes", max_payload_bytes)
         with self._lifecycle_lock:
@@ -230,8 +230,8 @@ class HermosRuntime:
 
         if not isinstance(topic, str):
             raise TypeError("topic must be a string")
-        if not topic:
-            raise ValueError("topic must not be empty")
+        if not topic or '\0' in topic:
+            raise ValueError("topic must be non-empty and contain no NUL")
         depth = _positive_integer("depth", depth)
         limit = _positive_integer("max_storage_bytes", max_storage_bytes)
         descriptor = resolve_adapter(message_type)
@@ -266,8 +266,8 @@ class HermosRuntime:
         """
         if not isinstance(topic, str):
             raise TypeError("topic must be a string")
-        if not topic:
-            raise ValueError("topic must not be empty")
+        if not topic or '\0' in topic:
+            raise ValueError("topic must be non-empty and contain no NUL")
         if not callable(callback):
             raise TypeError("callback must be callable")
         if (inspect.iscoroutinefunction(callback)
@@ -309,8 +309,8 @@ class HermosRuntime:
 
         if not isinstance(topic, str):
             raise TypeError('topic must be a string')
-        if not topic:
-            raise ValueError('topic must not be empty')
+        if not topic or '\0' in topic:
+            raise ValueError('topic must be non-empty and contain no NUL')
         if not callable(callback):
             raise TypeError('callback must be callable')
         if (inspect.isasyncgenfunction(callback)

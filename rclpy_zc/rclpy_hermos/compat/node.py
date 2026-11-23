@@ -21,6 +21,8 @@ class Node(RclpyNode):
     Destroy can fail while a loan, callback or alias is alive. Keep the executor
     running for existing callbacks, release retained owners, and retry destruction.
     A manually owned HermosRuntime cannot be mixed with automatic ownership.
+    All Hermos CPU publishers share one active loan; overlapping borrows raise
+    ResourceBusy until the first loan is published or cancelled.
     """
 
     def __init__(self, node_name, **kwargs):

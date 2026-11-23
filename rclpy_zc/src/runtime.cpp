@@ -172,19 +172,6 @@ private:
   std::size_t depth_;
 };
 
-[[noreturn]] void throw_worker_failure(
-  const char * operation, const PublisherWorkerResult & result)
-{
-  if (result.failure) std::rethrow_exception(result.failure);
-  if (result.error == PublisherWorkerError::kBusy) {
-    throw std::runtime_error(
-            std::string(operation) + ": active Loan=1 keeps the publisher worker busy");
-  }
-  throw std::runtime_error(
-          std::string(operation) + " failed with worker error " +
-          std::to_string(static_cast<int>(result.error)));
-}
-
 }  // namespace
 class RuntimeCore::Impl
 {
@@ -220,7 +207,9 @@ RuntimeCore::~RuntimeCore() {(void)close();}
 std::shared_ptr<PublisherHandle> RuntimeCore::create_publisher(
   const std::string & topic, const std::size_t depth, const std::size_t max_payload_bytes)
 {
-  if (topic.empty()) throw std::invalid_argument("topic must not be empty");
+  if (topic.empty() || topic.find('\0') != std::string::npos) {
+    throw std::invalid_argument("topic must be non-empty and contain no NUL");
+  }
   if (depth == 0U) throw std::invalid_argument("depth must be positive");
   if (max_payload_bytes == 0U) {
     throw std::invalid_argument("max_payload_bytes must be positive");
@@ -240,7 +229,7 @@ std::shared_ptr<PublisherHandle> RuntimeCore::create_publisher(
   const auto result = impl_->worker->add_publisher(publisher_id, factory);
   if (result.error != PublisherWorkerError::kNone) {
     impl_->publisher_ids.erase(publisher_id);
-    throw_worker_failure("publisher creation", result);
+    check_worker_result("publisher creation", result);
   }
   lock.unlock();
   return std::shared_ptr<PublisherHandle>(std::move(handle));
@@ -258,7 +247,7 @@ std::shared_ptr<LoanState> RuntimeCore::borrow(
   }
   const auto result = impl_->worker->borrow(publisher_id, size);
   if (result.error != PublisherWorkerError::kNone) {
-    throw_worker_failure("publisher borrow", {result.error, result.failure});
+    check_worker_result("publisher borrow", {result.error, result.failure});
   }
   try {
     const LoanIdentity identity{publisher_id, result.region.generation, std::this_thread::get_id()};
@@ -267,7 +256,7 @@ std::shared_ptr<LoanState> RuntimeCore::borrow(
     const auto failure = std::current_exception();
     const auto cancel = impl_->worker->cancel(publisher_id, result.region.generation);
     if (cancel.error != PublisherWorkerError::kNone) {
-      throw_worker_failure("loan allocation rollback", cancel);
+      check_worker_result("loan allocation rollback", cancel);
     }
     std::rethrow_exception(failure);
   }
@@ -301,7 +290,7 @@ std::shared_ptr<PublisherHandle> RuntimeCore::create_typed_publisher(
   const auto result = impl_->worker->add_publisher(publisher_id, factory);
   if (result.error != PublisherWorkerError::kNone) {
     impl_->publisher_ids.erase(publisher_id);
-    throw_worker_failure("typed publisher creation", result);
+    check_worker_result("typed publisher creation", result);
   }
   lock.unlock();
   return std::shared_ptr<PublisherHandle>(std::move(handle));
@@ -320,7 +309,7 @@ std::shared_ptr<types::RootOwner> RuntimeCore::borrow_message(
   }
   const auto result = impl_->worker->borrow_root(publisher_id);
   if (result.error != PublisherWorkerError::kNone) {
-    throw_worker_failure("typed publisher borrow", {result.error, result.failure});
+    check_worker_result("typed publisher borrow", {result.error, result.failure});
   }
   return types::RootOwner::create(
     impl_->worker, publisher_id, result.generation, result.root,
@@ -331,7 +320,9 @@ std::shared_ptr<SubscriptionHandle> RuntimeCore::create_subscription(
   const std::string & topic, const std::size_t depth,
   const std::size_t max_outstanding_leases, const std::size_t max_payload_bytes)
 {
-  if (topic.empty()) throw std::invalid_argument("topic must not be empty");
+  if (topic.empty() || topic.find('\0') != std::string::npos) {
+    throw std::invalid_argument("topic must be non-empty and contain no NUL");
+  }
   if (depth == 0 || max_outstanding_leases == 0 || max_payload_bytes == 0) {
     throw std::invalid_argument("subscriber depth and limits must be positive");
   }
@@ -354,6 +345,9 @@ std::shared_ptr<SubscriptionHandle> RuntimeCore::create_typed_subscription(
   }
   if (!depth || !max_messages || !max_retained_bytes || !max_message_bytes) {
     throw std::invalid_argument("subscriber depth and limits must be positive");
+  }
+  if (max_message_bytes > max_retained_bytes) {
+    throw std::invalid_argument("max_message_bytes must not exceed max_retained_bytes");
   }
   auto descriptor = std::make_shared<const types::TypeDescriptor>(types::registered_type(ros_type));
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -417,7 +411,7 @@ PublisherWorkerResult RuntimeCore::close() noexcept
     // A Lease busy result occurs after publisher teardown and subscriber executor join.
     if (impl_->subscribers && !impl_->subscribers->close()) {
       return {PublisherWorkerError::kBusy,
-        std::make_exception_ptr(std::runtime_error("runtime close: active Lease or view"))};
+        std::make_exception_ptr(ResourceBusy("runtime close: active Lease or view"))};
     }
     impl_->state = RuntimeState::kClosed;
     auto worker = std::move(impl_->worker);

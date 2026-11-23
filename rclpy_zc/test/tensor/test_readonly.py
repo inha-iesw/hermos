@@ -139,6 +139,65 @@ def test_unprotected_or_unrecognized_mapping_rejects(
     assert native.release_count == 1
 
 
+def test_root_and_data_ranges_require_the_same_file_identity(subscription, shared_file):
+    name = shared_file()
+    first = subscription(name=name)
+    same = subscription(name=name)
+    other = subscription()
+    for endpoint in (first, same, other):
+        assert endpoint.push()
+    check = _native._test_require_readonly_mapping
+    for root, data in ((first, same), (same, first)):
+        check(root.last_data_address, 24, data.last_data_address, 24)
+    with pytest.raises(RuntimeError, match='read.only'):
+        check(first.last_data_address, 24, other.last_data_address, 24)
+
+
+def test_provenance_rejects_empty_and_overflowing_root_ranges(subscription):
+    native = subscription()
+    assert native.push()
+    check = _native._test_require_readonly_mapping
+    with pytest.raises(RuntimeError, match='read.only'):
+        check(native.last_data_address, 0, 0, 0)
+    with pytest.raises(RuntimeError, match='read.only'):
+        check(native.last_data_address, (1 << (struct.calcsize('P') * 8)) - 1, 0, 0)
+
+
+def test_unlinked_foreign_mapping_still_exports(subscription, shared_file):
+    name = shared_file()
+    native = subscription(name=name)
+    assert native.push()
+    owner = native.take()
+    os.unlink('/dev/shm' + name)
+    capsule = owner.dlpack((0,), 0, (6,))
+    owner.discard_dlpack(capsule)
+    del owner
+    assert native.release_count == 1
+
+
+def test_provenance_rechecks_permissions_after_an_export(subscription):
+    import ctypes
+
+    native = subscription(writable=True)
+    assert native.push()
+    owner = native.take()
+    page = os.sysconf('SC_PAGE_SIZE')
+    address = native.last_data_address // page * page
+    protect = ctypes.CDLL(None, use_errno=True).mprotect
+    protect.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+    protect.restype = ctypes.c_int
+    try:
+        assert protect(address, page, 1) == 0
+        capsule = owner.dlpack((0,), 0, (6,))
+        owner.discard_dlpack(capsule)
+        assert protect(address, page, 3) == 0
+        with pytest.raises(RuntimeError, match='read.only'):
+            owner.dlpack((0,), 0, (6,))
+    finally:
+        del owner
+    assert native.release_count == 1
+
+
 def test_same_process_publication_origin_rejects(subscription, torch):
     name = _native._test_hermos_shm_name(os.getpid())
     path = '/dev/shm' + name

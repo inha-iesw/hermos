@@ -6,9 +6,7 @@
 
 #include <pybind11/pybind11.h>
 
-#include <exception>
 #include <memory>
-#include <stdexcept>
 #include <string>
 
 namespace py = pybind11;
@@ -28,33 +26,7 @@ namespace binding_detail
 
 void throw_worker_error(const char * operation, const PublisherWorkerResult & result)
 {
-  if (result.failure) {
-    std::rethrow_exception(result.failure);
-  }
-  if (result.error == PublisherWorkerError::kNone) {
-    return;
-  }
-
-  const std::string prefix = std::string(operation) + ": ";
-  switch (result.error) {
-    case PublisherWorkerError::kBusy:
-      throw std::runtime_error(prefix + "active Loan=1 keeps the publisher worker busy");
-    case PublisherWorkerError::kAlreadyExists:
-      throw std::runtime_error(prefix + "publisher identity already exists");
-    case PublisherWorkerError::kNotFound:
-      throw std::runtime_error(prefix + "publisher is closed or unknown");
-    case PublisherWorkerError::kStaleGeneration:
-      throw std::runtime_error(prefix + "Loan generation is stale");
-    case PublisherWorkerError::kStopped:
-      throw std::runtime_error(prefix + "publisher worker is stopped");
-    case PublisherWorkerError::kInvalidStorage:
-      throw std::runtime_error(prefix + "native publisher returned invalid storage");
-    case PublisherWorkerError::kOperationFailed:
-      throw std::runtime_error(prefix + "native publisher operation failed");
-    case PublisherWorkerError::kNone:
-      return;
-  }
-  throw std::runtime_error(prefix + "unknown publisher worker failure");
+  check_worker_result(operation, result);
 }
 
 }  // namespace binding_detail
@@ -133,6 +105,7 @@ void bind_types(py::module_ & module);
 PYBIND11_MODULE(_native, module)
 {
   module.doc() = "Typed Hermos CPU zero-copy native adapter";
+  py::register_exception<rclpy_hermos::ResourceBusy>(module, "ResourceBusy", PyExc_RuntimeError);
   rclpy_hermos::bind_types(module);
   if (rclpy_hermos::register_writable_buffer_export_type(module.ptr()) != 0) {
     throw py::error_already_set();

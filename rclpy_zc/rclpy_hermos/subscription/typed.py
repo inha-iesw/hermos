@@ -7,6 +7,7 @@ import traceback
 from .endpoint import Subscription
 from .shutdown import discard_notifier, start_notifier
 from .waitable import SubscriptionWaitable
+from .._native import ResourceBusy
 from ..types.message import Message
 
 
@@ -98,6 +99,11 @@ class TypedSubscription(Subscription):
                 # callback awaits; the native queue serializes rearm with admission.
                 self._handle.finish_dispatch()
 
+    def _has_queued_roots(self):
+        """Report roots awaiting a take, for the waitable's lost-wake recovery."""
+        with self._state_lock:
+            return not self._closing and self._handle.stats.queued_leases > 0
+
     async def _execute(self, taken_data):
         message, failure = taken_data
         # The rclpy handler also retains this container in its exception traceback.
@@ -135,7 +141,7 @@ class TypedSubscription(Subscription):
         with self._state_lock:
             stats = self._handle.stats
             if stats.outstanding_leases or self._dispatching:
-                raise RuntimeError(
+                raise ResourceBusy(
                     'subscription close: active '
                     f'roots={stats.outstanding_leases}, '
                     f'accounted_bytes={stats.outstanding_accounted_bytes}, '

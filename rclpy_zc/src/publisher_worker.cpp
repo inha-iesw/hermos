@@ -4,10 +4,37 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 namespace rclpy_hermos
 {
+void check_worker_result(const char * operation, const PublisherWorkerResult & result)
+{
+  if (result.failure) {std::rethrow_exception(result.failure);}
+  if (result.error == PublisherWorkerError::kNone) {return;}
+  const std::string prefix = std::string(operation) + ": ";
+  switch (result.error) {
+    case PublisherWorkerError::kBusy:
+      throw ResourceBusy(prefix + "active Loan=1 keeps the publisher worker busy");
+    case PublisherWorkerError::kAlreadyExists:
+      throw std::runtime_error(prefix + "publisher identity already exists");
+    case PublisherWorkerError::kNotFound:
+      throw std::runtime_error(prefix + "publisher is closed or unknown");
+    case PublisherWorkerError::kStaleGeneration:
+      throw std::runtime_error(prefix + "Loan generation is stale");
+    case PublisherWorkerError::kStopped:
+      throw std::runtime_error(prefix + "publisher worker is stopped");
+    case PublisherWorkerError::kInvalidStorage:
+      throw std::runtime_error(prefix + "native publisher returned invalid storage");
+    case PublisherWorkerError::kOperationFailed:
+      throw std::runtime_error(prefix + "native publisher operation failed");
+    case PublisherWorkerError::kNone:
+      return;
+  }
+  throw std::runtime_error(prefix + "unknown publisher worker failure");
+}
+
 namespace
 {
 enum class Command {kAdd, kRemove, kBorrow, kBorrowRoot, kOperate, kPublish, kCancel, kStop};
@@ -46,8 +73,7 @@ public:
       generation = active_generation_;
     }
     if (active) {
-      const auto result = cancel(publisher_id, generation);
-      if (result.error == PublisherWorkerError::kBusy) (void)wait_until_idle();
+      (void)cancel(publisher_id, generation);
     }
     if (stop().error == PublisherWorkerError::kBusy) {
       (void)wait_until_idle();
@@ -113,6 +139,7 @@ public:
     }
     if (active_generation_ != generation) return error_result(PublisherWorkerError::kStaleGeneration);
     if (!operation) return error_result(PublisherWorkerError::kOperationFailed);
+    if (command_ready_) return error_result(PublisherWorkerError::kNotFound);
     CommandSlot slot{Command::kOperate, publisher_id, 0U, generation, nullptr, operation, argument};
     return command_result(submit(state_lock, std::move(slot)));
   }
@@ -185,7 +212,8 @@ private:
       return error_result(PublisherWorkerError::kNotFound);
     }
     if (active_generation_ != generation) return error_result(PublisherWorkerError::kStaleGeneration);
-    if (command_ready_) return error_result(PublisherWorkerError::kBusy);
+    // api_mutex_ excludes synchronous submitters. Queued async cancellation already owns this loan.
+    if (command_ready_) return error_result(PublisherWorkerError::kNotFound);
     CommandSlot slot{command, publisher_id, 0U, generation, nullptr};
 #ifdef BUILD_TESTING
     observation::enqueued(false);

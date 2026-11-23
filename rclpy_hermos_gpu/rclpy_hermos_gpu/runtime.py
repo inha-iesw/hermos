@@ -176,6 +176,8 @@ class GpuRuntime:
         stop admission of new callbacks; futures depending on new timers/services
         are not guaranteed to finish during drain.
         """
+        from rclpy_hermos import ResourceBusy
+
         if progress is not None and not callable(progress):
             raise TypeError('GPU shutdown progress must be callable or None')
         if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
@@ -199,7 +201,7 @@ class GpuRuntime:
             for endpoint in tuple(self._endpoints):
                 try:
                     endpoint.close()
-                except RuntimeError as error:
+                except ResourceBusy as error:
                     busy = True
                     last_error = error
             if not busy and self._native.try_close():

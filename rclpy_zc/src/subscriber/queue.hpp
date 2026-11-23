@@ -20,7 +20,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
-#include <vector>
+#include <deque>
 
 #include "lease.hpp"
 
@@ -48,7 +48,7 @@ struct SubscriberBudget
   std::size_t retained_bytes{0};
 };
 
-/** @brief Preallocated DropNewest ring; popping does not return count or byte reservations. */
+/** @brief Bounded DropNewest queue; popping retains count and byte reservations. */
 class SubscriberQueue
 {
 public:
@@ -58,7 +58,7 @@ public:
   SubscriberQueue(const SubscriberQueue &) = delete;
   SubscriberQueue & operator=(const SubscriberQueue &) = delete;
 
-  /** @brief Move storage into the ring, or release it without waiting for capacity. */
+  /** @brief Enqueue storage, allocating slots on demand without waiting for capacity. */
   bool push(ReceivedBuffer buffer);
   /** @brief Pop a wrapper, pinning endpoint resources only after it leaves the queue. */
   std::shared_ptr<LeaseState> take(std::shared_ptr<void> keepalive = {});
@@ -79,11 +79,11 @@ public:
   SubscriberStats stats() const noexcept;
 
 private:
+  const std::size_t max_count_;
   const std::size_t max_bytes_;
   const std::size_t max_message_bytes_;
   std::shared_ptr<SubscriberBudget> budget_;
-  std::vector<std::shared_ptr<LeaseBufferOwner>> ring_;
-  std::size_t head_{0};
+  std::deque<std::shared_ptr<LeaseBufferOwner>> queue_;
   bool accepting_{true};
   bool armed_{false};
   bool notifications_stopped_{false};

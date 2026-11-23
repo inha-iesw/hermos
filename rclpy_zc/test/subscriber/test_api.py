@@ -2,7 +2,7 @@
 
 import pytest
 
-from rclpy_hermos import _native
+from rclpy_hermos import _native, ResourceBusy
 from rclpy_hermos import runtime as runtime_module
 
 from subscriber.fakes import Node, runtime_for_test
@@ -29,7 +29,7 @@ class NativeRuntime:
         for *_, handle in self.created:
             handle.prepare_close()
         if self.busy:
-            raise RuntimeError("active Loan keeps the publisher worker busy")
+            raise ResourceBusy("active Loan keeps the publisher worker busy")
         self.events.append("workers stopped")
 
     def close(self):
@@ -60,6 +60,7 @@ def runtime(monkeypatch):
 
 @pytest.mark.parametrize("field,value,error", [
     ("topic", "", ValueError), ("topic", 1, TypeError),
+    ("topic", "/test\0suffix", ValueError),
     ("callback", None, TypeError), ("depth", 0, ValueError),
     ("depth", True, TypeError), ("depth", 1.5, TypeError),
     ("max_outstanding_leases", -1, ValueError),
@@ -127,7 +128,7 @@ def test_busy_owner_stops_all_notifiers_and_preserves_guards_until_retry(runtime
     first._handle.push(2, b"def")
     second._handle.push(2, b"def")
     try:
-        with pytest.raises(RuntimeError, match="Lease/view=1"):
+        with pytest.raises(ResourceBusy, match="Lease/view=1"):
             runtime.close()
         assert not first._notifier.is_alive() and not second._notifier.is_alive()
         assert first.stats.queued_leases == second.stats.queued_leases == 0
@@ -147,7 +148,7 @@ def test_active_loan_close_error_keeps_runtime_for_retry(runtime):
     subscription = runtime.create_subscription("/test", lambda lease: None,
                                                depth=1, max_payload_bytes=8)
     runtime._native_runtime.busy = True
-    with pytest.raises(RuntimeError, match="active Loan"):
+    with pytest.raises(ResourceBusy, match="active Loan"):
         runtime.close()
     assert runtime_module._active_runtime is runtime
     assert subscription._closing

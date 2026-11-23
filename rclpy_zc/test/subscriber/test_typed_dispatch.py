@@ -144,7 +144,7 @@ def test_waitable_owns_one_guard_and_preserves_nested_alias_budget(harness):
     assert handle.stats.outstanding_leases == 1
     assert handle.stats.outstanding_accounted_bytes == expected_bytes
     assert fields[0][1] == 21
-    with pytest.raises(RuntimeError, match='roots=1'):
+    with pytest.raises(_native.ResourceBusy, match='roots=1'):
         subscription.close()
     assert subscription._waitable in tuple(harness.node.waitables)
     fields.clear()
@@ -205,7 +205,7 @@ def test_busy_close_keeps_async_continuation_and_alias_until_retry(harness, clos
     assert handle.push(4)
     spin_until(executor, lambda: entered == [4])
     assert handle.push(5)
-    with pytest.raises(RuntimeError, match='dispatcher=1'):
+    with pytest.raises(_native.ResourceBusy, match='dispatcher=1'):
         close()
     if close_runtime:
         assert harness.runtime.state == _native.RuntimeState.QUIESCING
@@ -217,7 +217,7 @@ def test_busy_close_keeps_async_continuation_and_alias_until_retry(harness, clos
     spin_until(executor, lambda: completed == [4] and subscription._dispatching == 0)
     assert entered == [4]
     assert aliases[0].tolist() == [4, 5, 6]
-    with pytest.raises(RuntimeError, match='roots=1'):
+    with pytest.raises(_native.ResourceBusy, match='roots=1'):
         close()
     aliases.pop().release()
     close()
@@ -374,6 +374,29 @@ def test_guard_readiness_survives_callback_group_becoming_busy(harness):
     group.ending_execution(waitable)
     spin_until(executor, lambda: seen == [6])
     harness.node.destroy_timer(timer)
+
+
+def test_lost_guard_wake_recovers_while_roots_remain_queued(harness):
+    seen = []
+    subscription, handle, executor = harness.create(lambda message: seen.append(message.signed))
+    waitable = subscription._waitable
+    is_ready = waitable.is_ready
+    lost = []
+
+    def lose_first_wake(wait_set):
+        # The wait set auto-takes the guard readiness but the executor never sees it. The
+        # edge-triggered native queue stays armed, so no later arrival notifies again.
+        guards = wait_set.get_ready_entities('guard_condition')
+        if not lost and waitable.guard.handle.pointer in guards:
+            lost.append(True)
+            return False
+        return is_ready(wait_set)
+
+    waitable.is_ready = lose_first_wake
+    assert handle.push(1)
+    assert handle.push(2)
+    spin_until(executor, lambda: bool(lost))
+    spin_until(executor, lambda: seen == [1, 2])
 
 
 def test_scheduled_waitable_after_close_never_calls_user_callback(harness):

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -35,6 +36,7 @@ struct BackendTrace
   bool fail_after_borrow{false};
   bool fail_next_publish{false};
   bool return_invalid_storage{false};
+  std::shared_future<void> allow_cancel;
 };
 
 class FakeBackend : public PublisherBackend
@@ -76,7 +78,11 @@ public:
     trace_->published_byte = trace_->size == 0U ? 0U : trace_->data[trace_->size - 1U];
   }
 
-  void cancel() noexcept override {trace_->cancel_thread = std::this_thread::get_id();}
+  void cancel() noexcept override
+  {
+    if (trace_->allow_cancel.valid()) {trace_->allow_cancel.wait();}
+    trace_->cancel_thread = std::this_thread::get_id();
+  }
 
 private:
   std::shared_ptr<BackendTrace> trace_;
@@ -176,7 +182,10 @@ TEST(PublisherWorker, RejectsSecondBorrowWhileLoanIsActive)
   const auto first = worker.borrow(kPublisherId, 1U);
   ASSERT_EQ(PublisherWorkerError::kNone, first.error);
 
-  EXPECT_EQ(PublisherWorkerError::kBusy, worker.borrow(kPublisherId, 1U).error);
+  const auto blocked = worker.borrow(kPublisherId, 1U);
+  EXPECT_EQ(PublisherWorkerError::kBusy, blocked.error);
+  EXPECT_THROW(rclpy_hermos::check_worker_result("borrow", {blocked.error, blocked.failure}),
+    rclpy_hermos::ResourceBusy);
   EXPECT_EQ(PublisherWorkerError::kNone,
     worker.cancel(kPublisherId, first.region.generation).error);
 }
@@ -305,9 +314,16 @@ TEST(PublisherWorker, QueuesCleanupCancelWithoutCallerSideTerminalWork)
   const auto borrowed = worker.borrow(kPublisherId, 1U);
   ASSERT_EQ(PublisherWorkerError::kNone, borrowed.error);
 
+  std::promise<void> allow_cancel;
+  trace->allow_cancel = allow_cancel.get_future().share();
   EXPECT_EQ(PublisherWorkerError::kNone,
     worker.cancel_async(kPublisherId, borrowed.region.generation));
+  EXPECT_EQ(PublisherWorkerError::kNotFound,
+    worker.publish(kPublisherId, borrowed.region.generation).error);
+  allow_cancel.set_value();
   EXPECT_EQ(PublisherWorkerError::kNone, worker.wait_until_idle().error);
+  EXPECT_EQ(PublisherWorkerError::kNotFound,
+    worker.operate(kPublisherId, borrowed.region.generation, [](void *) {}, nullptr).error);
   EXPECT_NE(caller_thread, trace->cancel_thread);
   EXPECT_EQ(trace->borrow_thread, trace->cancel_thread);
 

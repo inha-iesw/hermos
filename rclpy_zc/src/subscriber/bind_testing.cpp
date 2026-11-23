@@ -29,6 +29,7 @@
 #include "queue.hpp"
 #include "native.hpp"
 #include "hermos/hermos_utils.hpp"
+#include "rclpy_hermos/runtime.hpp"
 
 namespace py = pybind11;
 namespace rclpy_hermos
@@ -71,7 +72,7 @@ public:
   std::uintptr_t address() const {return address_;}
   void close()
   {
-    if (!queue_.drain_for_close()) {throw std::runtime_error("active Lease or view");}
+    if (!queue_.drain_for_close()) {throw ResourceBusy("active Lease or view");}
   }
 
 private:

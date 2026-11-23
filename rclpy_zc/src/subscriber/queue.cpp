@@ -22,11 +22,15 @@ namespace rclpy_hermos
 SubscriberQueue::SubscriberQueue(
   const std::size_t max_count, const std::size_t max_bytes,
   const std::size_t max_message_bytes)
-: max_bytes_(max_bytes), max_message_bytes_(max_message_bytes ? max_message_bytes : max_bytes),
-  budget_(std::make_shared<SubscriberBudget>()), ring_(max_count)
+: max_count_(max_count), max_bytes_(max_bytes),
+  max_message_bytes_(max_message_bytes ? max_message_bytes : max_bytes),
+  budget_(std::make_shared<SubscriberBudget>())
 {
   if (max_count == 0 || max_bytes == 0) {
     throw std::invalid_argument("subscriber count and byte limits must be positive");
+  }
+  if (max_message_bytes_ > max_bytes_) {
+    throw std::invalid_argument("max_message_bytes must not exceed max_retained_bytes");
   }
 }
 
@@ -45,7 +49,7 @@ bool SubscriberQueue::push(ReceivedBuffer buffer)
     return false;
   }
   const bool typed = static_cast<bool>(owner->buffer().descriptor);
-  if (stats.outstanding_leases == ring_.size()) {
+  if (stats.outstanding_leases == max_count_) {
     if (typed) {++stats.dropped_count_full;} else {++stats.dropped_outstanding;}
     return false;
   }
@@ -54,8 +58,9 @@ bool SubscriberQueue::push(ReceivedBuffer buffer)
     if (typed) {++stats.dropped_bytes_full;} else {++stats.dropped_outstanding;}
     return false;
   }
+  // Allocate the queue slot before reserving bytes, so allocation failure changes no budget.
+  queue_.push_back(owner);
   owner->reserved_ = true;
-  ring_[(head_ + stats.queued_leases) % ring_.size()] = std::move(owner);
   ++stats.queued_leases;
   ++stats.outstanding_leases;
   budget_->retained_bytes += size;
@@ -75,11 +80,10 @@ std::shared_ptr<LeaseState> SubscriberQueue::take(std::shared_ptr<void> keepaliv
   std::lock_guard<std::mutex> lock(budget_->mutex);
   auto & stats = budget_->stats;
   if (stats.queued_leases == 0) {return nullptr;}
-  // Allocate before changing the ring so allocation failure leaves the queued owner intact.
-  auto lease = std::make_shared<LeaseState>(ring_[head_]);
-  ring_[head_]->keepalive_ = std::move(keepalive);
-  ring_[head_].reset();
-  head_ = (head_ + 1) % ring_.size();
+  // Allocate before popping so allocation failure leaves the queued owner intact.
+  auto lease = std::make_shared<LeaseState>(queue_.front());
+  queue_.front()->keepalive_ = std::move(keepalive);
+  queue_.pop_front();
   --stats.queued_leases;
   ++stats.delivered_total;
   return lease;
@@ -136,8 +140,8 @@ void SubscriberQueue::clear() noexcept
     {
       std::lock_guard<std::mutex> lock(budget_->mutex);
       if (budget_->stats.queued_leases == 0) {return;}
-      released = std::move(ring_[head_]);
-      head_ = (head_ + 1) % ring_.size();
+      released = std::move(queue_.front());
+      queue_.pop_front();
       --budget_->stats.queued_leases;
     }
   }

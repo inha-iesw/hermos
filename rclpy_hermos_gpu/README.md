@@ -123,7 +123,7 @@ join that stream's completion into the bound stream **before releasing the last
 alias**. `Tensor.record_stream()` alone does not manage this external pool. Keep
 caller-owned streams alive until the runtime has drained pending owners.
 
-Endpoint close stops that endpoint and fails retryably while aliases or GPU work
+Endpoint close stops that endpoint and raises `ResourceBusy` while aliases or GPU work
 remain. It never seals the shared mapper. Runtime shutdown stops all dispatch,
 seals/drains the mapper, closes the producer pool, then releases its CUDA context
 retain. Busy or poison results are failures; no live-pool reset is performed.

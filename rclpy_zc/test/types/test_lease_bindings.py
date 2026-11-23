@@ -12,8 +12,8 @@ from rclpy_hermos import _native
 from rclpy_hermos.types.message import Message
 
 
-def endpoint(count=4, retained=1000000, maximum=1000000):
-    return _native._TestTypedSubscription(count, retained, maximum)
+def endpoint(count=4, retained=1000000, maximum=None):
+    return _native._TestTypedSubscription(count, retained, retained if maximum is None else maximum)
 
 
 def test_received_fields_are_readonly_before_any_mutation():
@@ -126,7 +126,7 @@ def test_close_drains_queued_roots_but_preserves_delivered_alias_until_retry():
     view = message.values.buffer()
     del message
     assert sub.push(20)
-    with pytest.raises(RuntimeError, match='active root or view'):
+    with pytest.raises(_native.ResourceBusy, match='active root or view'):
         sub.close()
     assert sub.stats.queued_leases == 0
     assert sub.stats.outstanding_leases == 1

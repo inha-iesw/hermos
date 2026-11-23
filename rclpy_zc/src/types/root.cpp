@@ -12,13 +12,6 @@ namespace types
 {
 namespace
 {
-void check_worker(const PublisherWorkerResult & result)
-{
-  if (result.failure) {std::rethrow_exception(result.failure);}
-  if (result.error != PublisherWorkerError::kNone) {
-    throw std::runtime_error("typed publisher worker rejected command");
-  }
-}
 void check_lifecycle(LoanError error)
 {
   switch (error) {
@@ -143,7 +136,7 @@ void RootOwner::write_on_worker(
   if (!ref.ops->write) {throw std::invalid_argument("field is not a scalar");}
   struct Task {FieldRef ref; ScalarValue value;};
   Task task{ref, value};
-  check_worker(worker_->operate(
+  check_worker_result("typed field write", worker_->operate(
       publisher_id_, loan_generation_, [](void * raw) {
         auto & task = *static_cast<Task *>(raw);
         check_status(task.ref.ops->write(task.ref, task.value));
@@ -188,7 +181,7 @@ void RootOwner::resize(const FieldPath & path, std::uint64_t generation, std::si
       check_status(task.ref.ops->resize(task.ref, task.size));
     }, &task);
   try {
-    check_worker(result);
+    check_worker_result("typed field resize", result);
     ++generation_;
     accounted_ = account();
     if (accounted_ > maximum_) {
@@ -262,7 +255,7 @@ void RootOwner::publish(std::uintptr_t publisher_id)
   } else {
     (void)lifecycle_.fail_publish();
   }
-  check_worker(result);
+  check_worker_result("typed loan publish", result);
 }
 void RootOwner::cancel(std::uintptr_t publisher_id, bool defer)
 {
@@ -280,7 +273,7 @@ void RootOwner::cancel(std::uintptr_t publisher_id, bool defer)
     defer);
   check_lifecycle(transition.error);
   if (transition.action == LoanAction::kNone) {return;}
-  check_worker(worker_->cancel(publisher_id_, loan_generation_));
+  check_worker_result("typed loan cancel", worker_->cancel(publisher_id_, loan_generation_));
   root_ = nullptr;
   (void)lifecycle_.complete_cancel();
 }

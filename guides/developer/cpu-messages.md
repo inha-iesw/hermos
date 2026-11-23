@@ -182,6 +182,18 @@ pool을 소모할 수 있습니다. 한도에 도달하면 새 프로세스 등�
 메시지 한도를 줄이는 것만으로 이 매핑이 회수되지는 않습니다. 장기 실행 중 pool 회수는 아직
 지원하지 않으므로 현재 지원 범위는 peer 그룹이 수명과 종료를 함께 관리하는 실행입니다.
 
+`max_message_bytes`는 `max_retained_bytes` 이하여야 합니다. 수신 큐의 슬롯은 실제 메시지가
+들어올 때 할당하므로 `max_messages`를 크게 지정해도 그 수만큼 처음부터 할당하지 않습니다.
+큐와 allocator의 관리 공간은 위 byte 한도에 포함되지 않습니다.
+
+프로세스 안의 모든 CPU publisher는 **활성 loan 하나**를 공유합니다. Image와 CameraInfo를
+중첩해서 빌리거나 여러 timer가 동시에 빌리면 `rclpy_hermos.ResourceBusy`가 발생합니다.
+먼저 빌린 메시지를 publish 또는 cancel한 뒤 다음 메시지를 빌리세요. GPU `TensorPublisher`가
+같은 CPU runtime으로 descriptor를 발행하는 동안에도 이 제한이 적용됩니다.
+`ResourceBusy`는 `RuntimeError`의 하위 클래스이며, 활성 loan·lease·view를 해제한 후 재시도할 수
+있는 borrow/close 실패를 구분합니다. 여러 callback에서 빌린다면 같은 `MutuallyExclusiveCallbackGroup` 또는
+명시적인 동기화로 loan 구간이 겹치지 않게 구성하세요.
+
 ### NumPy와 CPU Torch Tensor
 
 위 버퍼 예제는 NumPy를 직접 import하지 않습니다. 다만 현재 `rclpy_hermos` 패키지에는
