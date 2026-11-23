@@ -27,6 +27,10 @@ CPU wrapper에는 sudo·module 적재 권한이 필요하지 않다.
    세션을 갱신한 뒤 적용된다. `70-hermos-rclpy.rules`를 root:root, 0644로
    `/etc/udev/rules.d/`에 설치하고 udev 규칙을 다시 읽힌다. 새 장치는 root:hermos,
    0660이어야 한다. backend 기본 모듈 `hermos`의 기존 0666 정책은 바꾸지 않는다.
+   현재 kmod에서 한 IPC namespace에 동시에 참여하는 프로세스와 daemon은 같은
+   effective UID를 사용한다. 그룹 가입은 장치 열기를 허용한다. CPU 공유 힙은
+   0600으로 만들고 발행자가 매핑하면 0400으로 바뀐다. 구독자 알림은 driver fd를
+   사용하며, 세대 token을 제공하는 구형 kmod에서는 소유자 전용 MQ(0600)를 쓴다.
 4. 실행 중인 HERM0S peer가 없는 유지보수 시점에 `sudo modprobe hermos_rclpy`로
    모듈을 적재한다. 이미 적재된 다른 버전의 교체·강제 unload는 이 절차에 포함하지 않는다.
    실행 중 커널과 다른 대상에 설치했다면 해당 커널로 부팅하기 전에는 적재하지 않는다.

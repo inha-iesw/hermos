@@ -55,6 +55,16 @@ HERMOS peer that communicates with it. Outside peers must not share its GPU
 publications or HERMOS IPC. The FD sockets under `/tmp` remain in a shared
 filesystem and have no peer-credential admission policy: this is a contract among
 trusted peers, not a security boundary against another process with the same UID.
+The current kernel module admits one effective UID at a time per IPC namespace.
+Run communicating peers and their daemons with that UID. CPU heaps are created
+with mode 0600 and changed to 0400 once the writer has its mapping. Callbacks
+normally use a per-subscriber driver fd. Compatibility with an older token-capable
+module uses an exclusively created, owner-only MQ (0600). Such modules require
+the operator to enforce the same-UID deployment policy. A legacy module returning
+logical ROS names cannot supply a generation-scoped MQ and endpoint creation fails.
+The device itself is 0660 for `hermos_rclpy` and 0666 for `hermos`. Use registered
+groups with private IPC/mount namespaces for separate workloads. The shared GPU
+FD socket remains outside that isolation.
 Attaching to external processes, forking GPU users, entering another namespace,
 passing namespace/private-shm FDs outside, and pool reinitialisation after
 registration are outside this contract. A process that does not register cannot

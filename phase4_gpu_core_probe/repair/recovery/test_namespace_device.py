@@ -78,7 +78,7 @@ def assert_teardown(record, *, failed, daemons):
         assert record['descendants'] == []
     assert all(item['returncode'] == 0 for item in record['descendants'])
     remaining = dict(record['final_shm'])
-    registry = remaining.pop('hermos_type_registry', None)
+    registry = remaining.pop(f'hermos_type_registry_{os.geteuid()}', None)
     if daemons:
         # TypeRegistryWriter removes per-PID files, leaving its registry and
         # one IPC-namespace directory. This private tmpfs disappears with the epoch.
