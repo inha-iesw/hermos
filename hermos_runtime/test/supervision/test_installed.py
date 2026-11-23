@@ -57,6 +57,19 @@ def test_installed_cli_is_directly_executable(relocated, name):
     assert 'usage:' in result.stdout
 
 
+@pytest.mark.parametrize('timeout', ['0', '-1', 'nan', 'inf', 'invalid', '0.01seconds'])
+def test_cpp_invalid_timeout_never_publishes_inventory(relocated, timeout):
+    prefix, env, _ = relocated
+    epoch = prefix / 'invalid-timeout'
+    epoch.mkdir()
+    env.update(G3_RECOVERY_MANIFEST=str(epoch / 'peer.json'),
+               G3_RECOVERY_ACK=str(epoch / 'peer.ack'), G3_RECOVERY_START_TIMEOUT=timeout)
+    result = subprocess.run([str(prefix / 'lib/hermos_runtime/registration_peer')],
+                            env=env, input='finish\n', capture_output=True, text=True, timeout=2)
+    assert result.returncode == 70, result.stdout + result.stderr
+    assert not list(epoch.iterdir())
+
+
 def test_source_free_python_cpp_registration_and_native_free_import(relocated):
     prefix, env, commands = relocated
     code = '''import json, sys, time

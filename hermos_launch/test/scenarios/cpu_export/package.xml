@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>hermos_cpu_export_examples</name>
+  <version>0.1.0</version>
+  <description>Installed CPU DDS export, CLI and rosbag acceptance scenario.</description>
+  <maintainer email="maintainers@example.com">rclpy zerocopy maintainers</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <buildtool_depend>rclpy_hermos_codegen</buildtool_depend>
+  <build_depend>pybind11_vendor</build_depend>
+  <build_depend>python3-dev</build_depend>
+  <depend>hermos_runtime</depend>
+  <exec_depend>rclpy_hermos</exec_depend>
+  <exec_depend>rclpy_hermos_adapters</exec_depend>
+  <exec_depend>ros2hermos</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>rmw_fastrtps_cpp</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ros2topic</test_depend>
+  <test_depend>ros2bag</test_depend>
+  <test_depend>rosbag2_py</test_depend>
+  <test_depend>rosbag2_storage_default_plugins</test_depend>
+  <test_depend>python3-yaml</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

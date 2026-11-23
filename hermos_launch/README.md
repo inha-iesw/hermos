@@ -4,6 +4,14 @@
 its direct peers with `hermos_launch.description.HermosPeer`; do not nest Node
 actions or per-peer respawn. For an application that supplies registered factories:
 
+Every group, including CPU-only, metadata and DDS-exporter groups, requires the
+[administrator-installed namespace helper and sudo rule](../hermos_runtime/README.md#administrator-installation).
+Standalone `HermosNode` CPU launch does not require that helper. Group participants
+must follow the [local trust contract](../hermos_runtime/README.md#supported-peer-group).
+
+The saved `commands.json` contains peer-specific environment overrides. Unchanged
+inherited environment values stay in process memory and are not copied into that file.
+
 ```python
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -36,8 +44,9 @@ retain their existing error/backpressure behavior; launch does not resize them.
 
 For a native registered peer use `package='my_pkg', executable='gpu_peer',
 registered=True, role='gpu'`. The executable must implement the common registration,
-ACK and teardown contract itself. The namespace worker resolves it directly under
-`lib/<package>` using that peer's selected overlay. This is not a CPU bootstrap wrapper
+ACK and teardown contract itself. In that peer's selected package overlay, the
+namespace worker requires the executable in exactly one of `lib/<package>` or
+`libexec/<package>` and rejects duplicate names across both locations. This is not a CPU bootstrap wrapper
 or an arbitrary stock ROS executable. Metadata peers use `role='metadata'`, register
 an empty inventory and do not preload the heap hook. The installed observation
 adapter is `package='hermos_runtime', executable='hermos_metadata_peer', registered=True`.

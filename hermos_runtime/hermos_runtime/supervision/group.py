@@ -1,4 +1,4 @@
-"""Supervise one complete group of directly owned GPU peer processes."""
+"""Supervise one complete group of directly owned registered peer processes."""
 
 import ctypes
 import json
@@ -28,8 +28,9 @@ def _die_with_parent(parent_pid):
         os.kill(os.getpid(), signal.SIGKILL)
 
 
-def validate(commands, startup_timeout, stop_timeout):
+def validate(commands, startup_timeout, stop_timeout, *, environment=None):
     """Validate a command group before creating a stage or launching anything."""
+    environment = os.environ if environment is None else environment
     if (not isinstance(commands, list) or not commands or
             any(not isinstance(item, dict) or not isinstance(item.get('argv'), list) or
                 not item['argv'] or any(not isinstance(arg, str) for arg in item['argv']) or
@@ -58,7 +59,7 @@ def validate(commands, startup_timeout, stop_timeout):
     for command in commands:
         if command.get('role') != 'metadata':
             continue
-        raw_domain = command.get('env', {}).get('ROS_DOMAIN_ID', os.environ.get('ROS_DOMAIN_ID')) or '0'
+        raw_domain = command.get('env', {}).get('ROS_DOMAIN_ID', environment.get('ROS_DOMAIN_ID')) or '0'
         # RCL treats leading zeros as octal; the native runtime parses decimal.
         if not re.fullmatch(r'0|[1-9][0-9]*', raw_domain) or int(raw_domain) > 0xffffffff:
             raise ValueError('metadata ROS_DOMAIN_ID must be canonical decimal in the uint32 range')
@@ -81,6 +82,8 @@ def command_argv(command):
 
     Raw argv commands retain their existing meaning. Package commands never
     invoke ros2 run or a shell: the registered PID must be the direct child.
+    The first package overlay must contain one executable in lib or libexec;
+    duplicate basenames are rejected rather than choosing a wrapper or peer.
     """
     argv = list(command['argv'])
     if 'package' in command:
@@ -93,10 +96,15 @@ def command_argv(command):
                                     package).is_file()), None)
         if prefix is None:
             raise ValueError('installed peer package not found: ' + package)
-        executable = prefix / 'lib' / package / argv[0]
-        if not executable.is_file() or not os.access(executable, os.X_OK):
-            raise ValueError('installed peer executable is missing or not executable: ' + str(executable))
-        argv[0] = str(executable)
+        candidates = [prefix / directory / package / argv[0] for directory in ('lib', 'libexec')]
+        matches = [path for path in candidates if path.is_file()]
+        if len(matches) > 1:
+            raise ValueError('installed peer executable is ambiguous: ' +
+                             ', '.join(map(str, matches)))
+        if not matches or not os.access(matches[0], os.X_OK):
+            raise ValueError('installed peer executable is missing or not executable: ' +
+                             ', '.join(map(str, candidates)))
+        argv[0] = str(matches[0])
     return argv
 
 

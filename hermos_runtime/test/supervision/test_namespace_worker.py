@@ -58,7 +58,7 @@ def unprivileged_main(monkeypatch, tmp_path, problem=None, request_override=None
     monkeypatch.setattr(os, 'stat', information)
     monkeypatch.setattr(sys, 'argv', ['namespace_worker.py', str(stage), json.dumps(isolation)])
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(fileno=lambda: 98765))
-    request = {'version': 1, 'commands': [{'argv': ['unused-peer']}],
+    request = {'version': 1, 'commands': [{'argv': ['unused-peer']}], 'environment': {},
                'startup_timeout': 1, 'stop_timeout': 0.1}
     if request_override is not None:
         request.update(request_override)
@@ -83,6 +83,21 @@ def test_nonroot_worker_verifies_bootstrap_handoff_before_ack_and_peers(monkeypa
     assert calls == ['read', 'read', 'peers']
     assert json.loads((stage / 'worker.json').read_text())['isolation']['uid'] == 1000
     assert json.loads((stage / 'worker-result.json').read_text())['teardown_complete']
+
+
+@pytest.mark.parametrize('explicit_domain,expected', [('0', 0), ('24', 70)])
+def test_metadata_domains_use_requested_environment_before_identity_ack(
+        monkeypatch, tmp_path, explicit_domain, expected):
+    monkeypatch.delenv('ROS_DOMAIN_ID', raising=False)
+    stage, calls = unprivileged_main(monkeypatch, tmp_path, request_override={
+        'environment': {'ROS_DOMAIN_ID': '24'},
+        'commands': [{'argv': ['first'], 'role': 'metadata'},
+                     {'argv': ['second'], 'role': 'metadata',
+                      'env': {'ROS_DOMAIN_ID': explicit_domain}}]})
+    assert worker.main() == expected
+    assert calls == (['read', 'read', 'peers'] if expected == 0 else ['read'])
+    assert (stage / 'worker.json').exists() == (expected == 0)
+    assert 'ROS_DOMAIN_ID' not in os.environ
 
 
 @pytest.mark.parametrize('override', [

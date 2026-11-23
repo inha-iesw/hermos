@@ -50,7 +50,10 @@ CPU wrapper에는 sudo·module 적재 권한이 필요하지 않다.
 현재 컨테이너의 unit/build 시험은 실제 DKMS 설치, 다른 커널로의 부팅, udev 적용,
 재부팅 후 적재를 대신하지 않는다. 배포된 커널·사용자 권한 조합별로 이 검증이 필요하다.
 
-## GPU namespace bootstrap
+## Registered group namespace bootstrap
+
+CPU-only·metadata·DDS exporter를 포함한 모든 등록 그룹은 아래 bootstrap과 sudo
+권한이 필요하다. 독립 실행 CPU wrapper에는 이 단계가 필요하지 않다.
 
 `namespace-bootstrap.py`는 별도로 검토·설치할 관리자 원본이다. 운영 경로는
 `/usr/local/libexec/rclpy-zc-gpu/namespace-bootstrap.py`이며 파일과 모든 상위 경로는
@@ -58,4 +61,4 @@ root 소유이고 일반 사용자가 수정할 수 없어야 한다. colcon은 
 설치 supervisor가 이 원본과 운영 파일의 bytes를 비교한 뒤 고정 경로만 호출한다.
 bootstrap은 표준 라이브러리만 사용하고, UID/GID·capability를 영구히 낮춘 뒤
 설치된 비특권 worker를 실행한다. 최소 sudo 규칙과 설치 절차는
-[recovery 운영 계약](../../../phase4_gpu_core_probe/repair/recovery/README.md#administrator-installation)을 따른다.
+[supervisor 운영 계약](../../README.md#administrator-installation)을 따른다.

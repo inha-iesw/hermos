@@ -29,8 +29,10 @@ class HermosPeer:
     Factories use the registered CPU or GPU launcher. An executable requires
     ``registered=True``: it must implement the registration/ACK and shutdown
     contract itself, without a shell, ``ros2 run``, CPU bootstrap wrapper, or
-    background dispatch before ACK. The worker resolves it in the package's
-    installed ``lib/<package>`` directory and directly owns the resulting PID.
+    background dispatch before ACK. In the selected package overlay, the worker
+    requires it in exactly one of ``lib/<package>`` or ``libexec/<package>``;
+    duplicate names across both locations are rejected. The worker directly
+    owns the resulting PID.
 
     ``role`` is ``cpu``, ``gpu`` or ``metadata``; only payload roles preload the
     heap hook. Metadata executables still register an empty inventory. GPU

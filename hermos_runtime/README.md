@@ -5,13 +5,17 @@ registration protocol and lifecycle evidence. For the public ROS launch API see
 [HermosPeerGroup](../hermos_launch/README.md). Historical G3 validation and
 its limits remain in the [recovery scenario](../phase4_gpu_core_probe/repair/recovery/README.md).
 
-The installed `hermos_runtime` supervisor manages a complete GPU peer group in a **fresh IPC/mount namespace and
+The installed `hermos_runtime` supervisor manages a registered CPU, GPU or metadata peer group in a **fresh IPC/mount namespace and
 private `/dev/shm` for every epoch**. A fixed, administrator-installed bootstrap
 makes mount propagation private, mounts tmpfs and enables child subreaping.
 It permanently drops to the sudo caller's UID/GID, obtains supplementary groups
 from the system account database, verifies zero capabilities and sets
 `NoNewPrivs` before executing the unprivileged worker. Caller JSON cannot choose
 groups or the tmpfs size. The PID namespace is unchanged.
+
+All registered groups, including CPU-only groups and DDS exporters, require the
+administrator installation and sudo rule below. Standalone CPU bootstraps do not
+use this namespace helper; GPU builds are an additional requirement for GPU peers.
 
 ## Administrator installation
 
@@ -131,7 +135,9 @@ CLI configuration version 1 accepts only `version` and `commands`. Omitting
 `version` retains the legacy v1 format; unknown versions and fields are errors.
 Each command requires a nonempty string `argv` list and may contain a string
 `env` mapping, `package`, `id`, and `role`. `package` selects a direct executable
-basename under the first matching ament prefix's `lib/<package>`; without it,
+basename under the first matching ament prefix's `lib/<package>` or
+`libexec/<package>`. The name must occur in exactly one location and be executable;
+ambiguous names are rejected. Without `package`,
 `argv` is passed directly to exec. All package executables are resolved before
 any peer starts. IDs use letters, digits, `_` or `-` and must be unique; omitted
 IDs are the decimal list index. Optional roles are `cpu`, `gpu`, and `metadata`.
@@ -182,6 +188,22 @@ C++ peers include `hermos_runtime/supervision/registration.hpp`, declare their
 package dependency on `hermos_runtime`, and call
 `hermos_runtime::supervision::register_peer` before dispatch. The supervisor
 imports no native adapter, CUDA or Torch runtime.
+
+## Explicit CPU-to-DDS exporters
+
+A downstream package can use `hermos_add_dds_exporter(name TYPES package/msg/Type ...)`
+after `find_package(hermos_runtime REQUIRED)`. Declare `hermos_runtime` and the selected
+message packages as dependencies in `package.xml`. The function builds `name_peer`,
+installs the standalone bootstrap `lib/<package>/name`, and installs the direct
+registered executable only at `libexec/<package>/name_peer`. It does not generate
+or replace a `hermos_bridge_plugins` package. Registered groups resolve the direct
+entry without adding another exec wrapper.
+
+Only explicit CPU message types are accepted. The exporter is an ordinary native
+subscriber (`HermosOnly`): it is counted and visible like ROS 2 tool subscriptions,
+while creating no automatic bridge request. Its presence does not establish
+business-consumer readiness. See the [DDS export guide](../guides/developer/dds-export.md)
+for build, standalone and registered examples and ownership/rate limits.
 
 ## Registration, termination and evidence
 
@@ -304,7 +326,13 @@ peer environment preparation and the full supervisor shutdown budget. Installati
 alone does not convert arbitrary applications.
 
 Package dependencies are `hermos_runtime -> rclpy_hermos -> hermoslib`, with
-`hermos_runtime` also directly depending on `hermoslib`, ament and rclpy. This is
+`hermos_runtime` also directly depending on `hermoslib`, ament, rclpy and rclcpp.
+GPU entry points in the CPU API and launch descriptions load `rclpy_hermos_gpu`
+only when requested. GPU builds currently use the canonical core patch under
+`phase4_gpu_core_probe/repair`; its session runner is also shared by CPU device
+tests. Backend automatic discovery invokes the discovery-agent executable unless
+`HERMOS_NO_DISCOVERY_AGENT=1`; the metadata peer imports that agent explicitly.
+This is
 separate from the supervisor/worker's native-free Python import contract. External
 metadata applications may register an empty inventory. The `hermos_metadata_peer`
 entry integrates the backend observation factory without a backend-to-runtime

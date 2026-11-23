@@ -31,6 +31,7 @@ class TensorPeers:
         self.topic = f'/tensor_checkpoint_{uuid.uuid4().hex}'
         self.environment = config.child_environment(20 + uuid.uuid4().int % 180)
         self.children = []
+        self.notification_queues = set()
 
     def start(self, mode):
         """Launch one independently initialized and preloaded Python participant."""

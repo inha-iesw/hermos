@@ -103,6 +103,11 @@ class HermosPeerGroup(Action):
             command_argv(command)
         environment.pop('LD_PRELOAD', None)
         executable = supervisor_executable(environment)
+        # The supervisor already inherits this environment. Persist only peer
+        # overrides, so unrelated inherited credentials do not enter log files.
+        for command in commands:
+            command['env'] = {key: value for key, value in command['env'].items()
+                              if environment.get(key) != value}
         directory = Path(launch_config.log_dir if self._log_directory is None else
                          resolve_value(context, self._log_directory)).absolute()
         if directory.resolve().is_relative_to('/dev/shm'):

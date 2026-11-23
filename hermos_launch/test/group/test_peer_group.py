@@ -27,7 +27,8 @@ def host_supervisor(monkeypatch, tmp_path):
 
 
 def test_launch_passes_ros_settings_and_only_supervisor_owns_registered_peers(
-        host_supervisor, tmp_path):
+        host_supervisor, tmp_path, monkeypatch):
+    monkeypatch.setenv('PROBE_INHERITED_SECRET', 'inherited-test-secret')
     config = tmp_path / 'parameters with spaces.yaml'
     config.write_text('/**:\n  ros__parameters:\n    label: "한글 parameter"\n')
     probe = Path(__file__).with_name('registered_probe.py')
@@ -61,6 +62,9 @@ def test_launch_passes_ros_settings_and_only_supervisor_owns_registered_peers(
     assert result['topic'] == '/robot/sensor/frames' and result['label'] == '한글 parameter'
     assert result['tag'] == '공백 argument' and result['scoped'] == 'scope value'
     assert result['registered'] and result['preload'] is None
+    assert result['inherited'] == 'inherited-test-secret'
+    saved = (group.stage.parent / 'commands.json').read_text()
+    assert 'PROBE_INHERITED_SECRET' not in saved and 'inherited-test-secret' not in saved
     control = json.loads(ordinary.read_text())
     assert control['scoped'] is None and control['device'] is None and control['preload'] is None
     summary = json.loads((group.stage / 'cli.json').read_text())

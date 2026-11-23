@@ -1,4 +1,4 @@
-"""One unprivileged GPU peer epoch, execed after the root bootstrap drops privilege."""
+"""One unprivileged registered peer epoch after the bootstrap drops privilege."""
 
 import os
 
@@ -150,7 +150,8 @@ def main():
         if (not isinstance(request, dict) or type(request.get('version')) is not int or
                 request['version'] != 1):
             raise ValueError('unsupported namespace worker request version')
-        validate(request['commands'], request['startup_timeout'], request['stop_timeout'])
+        validate(request['commands'], request['startup_timeout'], request['stop_timeout'],
+                 environment=request['environment'])
         # Handshake lets the unprivileged owner pin the actual worker, not sudo.
         start_time = process_start_time(os.getpid())
         save(stage / 'worker.json', {'pid': os.getpid(), 'start_time': start_time,

@@ -1,0 +1,158 @@
+# Explicit CPU payload export to DDS
+
+The opt-in CPU exporter copies and serializes selected HERM0S messages into a
+separate DDS topic. Standard `ros2 topic echo/hz` and rosbag consume that topic.
+The native CPU/GPU payload path remains separate. Metadata-only observation is
+described in [observation](observation.md).
+
+## Build and select CPU types
+
+Use the same verified installation, ROS message definitions and C++ ABI as the
+native publishers. Each input topic must retain one fixed CPU message type for
+its lifetime. The native protocol does not enforce publisher/subscriber schema
+or ABI equality; the generated allowlist limits exporter configuration, not the
+types or ABI of publishers that can join a native topic. Mixing incompatible
+publishers is outside this contract.
+
+After building and sourcing the CPU runtime, add an exporter to your own
+`ament_cmake` package:
+
+```cmake
+find_package(hermos_runtime REQUIRED)
+hermos_add_dds_exporter(hermos_dds_export
+  TYPES sensor_msgs/msg/Image std_msgs/msg/String)
+```
+
+Declare `<depend>hermos_runtime</depend>` and a `<depend>` for each selected
+message package in `package.xml`. The installed helper owns source generation,
+message dependency lookup and executable installation. The exporter uses the
+calling package's identity and does not generate or replace `hermos_bridge_plugins`.
+
+The included `hermos_cpu_export_examples` package uses this function. Build it
+against the updated runtime installation:
+
+```bash
+colcon build --base-paths hermos_launch/test/scenarios/cpu_export \
+  --build-base build/hermos/export --install-base install/hermos/export
+source install/hermos/export/local_setup.bash
+```
+
+The helper installs `hermos_dds_export` as the standalone CPU bootstrap under
+`lib/hermos_cpu_export_examples`, and `hermos_dds_export_peer` only under
+`libexec/hermos_cpu_export_examples` for direct registered execution.
+Only the selected message types are accepted. Known CUDA descriptor packages
+(`rclpy_hermos_gpu_msgs`, `ros2_cuda_ipc_msgs`) are rejected: recording IPC
+handles is not recording a GPU tensor. Custom types must also represent CPU
+data, not live GPU resources. GPU image materialization is a separate feature.
+
+`scripts/verify` builds an Image/String exporter and its host acceptance tests.
+Device cases remain opt-in and require the matching module and namespace
+bootstrap; passing host checks does not execute them.
+
+## Standalone or registered execution
+
+Registered CPU/exporter groups require the
+[administrator-installed namespace helper and sudo rule](../../hermos_runtime/README.md#administrator-installation).
+Standalone CPU export does not require that helper. Shared-memory participants
+must follow the [local trust contract](../../hermos_runtime/README.md#supported-peer-group).
+
+For standalone CPU publishers in the same IPC namespace and ROS domain, start
+the wrapper without `LD_PRELOAD`; it validates the installation and prepares
+the payload runtime before executing the native entry:
+
+```bash
+ros2 run hermos_cpu_export_examples hermos_dds_export \
+  --input-topic /camera/image --output-topic /debug/image \
+  --type sensor_msgs/msg/Image --queue-depth 4 --max-rate 30 \
+  --reliability best_effort --durability volatile
+```
+
+The input and output names must be distinct, fully qualified ROS topics. ROS
+name/namespace/remapping arguments are supported; remapping both topics to the
+same name is rejected. Unknown options and unsupported QoS values fail before
+creating endpoints. Input QoS is KEEP_LAST with the selected depth,
+BEST_EFFORT and VOLATILE. Output uses KEEP_LAST with the same depth; reliability
+is `best_effort` or `reliable`, durability is `volatile` or `transient_local`.
+The defaults are depth 4, maximum rate 30 Hz, BEST_EFFORT and VOLATILE. A positive
+finite rate and positive uint32 depth are required.
+
+Inside an existing registered group, use the native entry directly:
+
+```python
+HermosPeer(
+    peer_id='image_export', role='cpu', package='hermos_cpu_export_examples',
+    executable='hermos_dds_export_peer', registered=True,
+    arguments=[
+        '--input-topic', '/camera/image', '--output-topic', '/debug/image',
+        '--type', 'sensor_msgs/msg/Image', '--queue-depth', '4', '--max-rate', '30',
+    ],
+)
+```
+
+The group supplies the payload preload. The exporter creates endpoints, registers
+an empty resource inventory, waits for ACK, and then dispatches callbacks. Keep
+`HERMOS_BRIDGE_MODE=off` and `HERMOS_NO_DISCOVERY_AGENT=1`; no automatic bridge
+daemon is enabled. A failed exporter follows the group's normal failure policy.
+Like ordinary ROS 2 tool subscriptions (`ros2 topic hz` or rosbag recording),
+the export subscription is counted and shown in the default native topic view.
+It uses `HermosOnly`, so it does not request an automatic bridge or mark the input
+as a same-name DDS bridge. An export subscription is not evidence that a business
+consumer is ready. The standalone bootstrap and group configure the environment
+before exec; the native entry's checks are diagnostics, not protection against
+side effects from manually preloading an unprepared process.
+
+## Queue, ownership and shutdown
+
+Serialization finishes while the native owner is held. `GenericSubscription`
+then releases that owner before the export callback queues the serialized bytes.
+DDS publishing and the export queue therefore retain no native payload alias.
+The queue contains at most `queue-depth` serialized messages and drops its
+oldest item when full. Native unread history and DDS writer history each have
+their own KEEP_LAST bound of the same depth. These are count bounds, not byte
+or physical-memory bounds.
+
+A steady-clock timer alone controls the nominal output rate, publishing at most
+one queued message per callback and advancing past missed periods. Scheduling
+jitter can make adjacent publication intervals shorter or longer than the
+nominal period; this is not a strict minimum-spacing guarantee. If publication
+crosses the next deadline, the following callback can run without an extra idle
+period. Serialization and publication share one executor thread. A slow DDS publish can delay dispatch; native unread
+history may then drop data independently of the serialized queue. Reliable DDS
+publication inherits the RMW's blocking behavior and is not a hard real-time
+shutdown guarantee. No received native loan is held across DDS publish.
+
+INT/TERM stops dispatch, removes the callback group/subscription and discards
+pending serialized messages. The `HERMOS_EXPORT` JSON line with `event=stopped`
+reports successful serializations (`received`), completed DDS publish calls
+(`published`), oldest-item queue drops (`dropped_queue`) and pending items or
+in-flight publish attempts discarded during shutdown (`discarded_shutdown`). These are not end-to-end receipts, native
+history loss, or CUDA completion counters.
+
+The `ready` event records the selected output `reliability` and `durability`, as
+well as queue depth and rate. DDS readers must request compatible QoS.
+
+Omitting the peer is the payload-export off state. Keeping a subscriber alive
+while suppressing DDS publication would still consume CPU, native history and
+memory and is not provided as a zero-cost switch.
+
+## Standard consumers
+
+Do not preload the payload hook into CLI, recorder or replay processes. Use the
+same ROS domain and compatible RMW settings. Across the private shared-memory
+mount, apply the [CPU export Fast DDS UDP profile](../../hermos_launch/test/scenarios/cpu_export/config/fastdds_udp.xml)
+on both sides.
+
+```bash
+ros2 topic echo /debug/image sensor_msgs/msg/Image --once --full-length \
+  --qos-reliability best_effort --qos-durability volatile
+ros2 topic hz /debug/image
+ros2 bag record /debug/image -o image-export
+ros2 bag play image-export --remap /debug/image:=/replay/image
+```
+
+`hz` measures DDS export reception, not native throughput. Establish recorder
+readiness before sending finite test data and stop recording normally to finalize
+the bag. The CPU Image payload, timestamps and encoding are preserved; export
+does not reinterpret or validate application-specific image layouts.
+RViz display, GPU payload export and deployment to other platforms require
+separate acceptance.

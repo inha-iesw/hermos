@@ -1,0 +1,4 @@
+#!/usr/bin/python3
+from hermos_cpu_export_examples.pipeline.dds import main
+
+raise SystemExit(main())

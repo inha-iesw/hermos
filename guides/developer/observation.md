@@ -64,7 +64,7 @@ the payload heap hook into either observer or querying CLI.
 ## Query from another terminal
 
 Choose the same `ROS_DOMAIN_ID` as the observed agent. For Fast DDS across the
-private shared-memory mount, apply the [explicit UDP profile](../../rclpy_hermos_gpu/README.md)
+private shared-memory mount, apply the [CPU export UDP profile](../../hermos_launch/test/scenarios/cpu_export/config/fastdds_udp.xml)
 to both the agent's group environment and the querying terminal. No system ROS
 daemon or global DDS configuration is replaced.
 

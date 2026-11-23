@@ -7,7 +7,7 @@ import pytest
 from checkpoint.harness import balanced, publish, receive
 from checkpoint.resources import assert_connected_resources, cleaned, endpoint_count
 from checkpoint.resources import heap_path, mapping_snapshot
-from checkpoint.resources import queues, wait_for
+from checkpoint.resources import queue_exists, wait_for
 from system_runtime import command, wait_connected
 
 
@@ -41,6 +41,7 @@ def test_publisher_sigkill_preserves_held_payload_then_endpoint_cleanup(peers, m
     command(subscriber, "mode inspect", "MODE")
     replacement = peers.publisher()
     wait_connected(subscriber)
+    assert_connected_resources(peers, replacement, subscriber)
     publish(replacement, 4096, 42)
     stats, _ = receive(subscriber, 1, 4096, 42, publisher_pid=replacement.process.pid)
     balanced(stats, 1)
@@ -55,18 +56,18 @@ def test_subscriber_sigkill_releases_references_and_allows_recreate_in_live_publ
     publish(publisher, 4096, 51)
     stats, _ = receive(subscriber, 1, 4096, 51, publisher_pid=publisher.process.pid)
     assert stats["received_refs"] == "1" and stats["released_refs"] == "0"
-    assert_connected_resources(peers, publisher, subscriber)
-    old_queues = queues(peers)
+    old_queues = assert_connected_resources(peers, publisher, subscriber)
     peers.kill(subscriber)
     wait_for(lambda: endpoint_count(peers, "subscriber") == 0, "dead subscriber remains")
     wait_for(lambda: not heap_path(subscriber).exists(), "dead subscriber heap name remains")
-    wait_for(lambda: not any(path.exists() for path in old_queues), "dead subscriber MQ remains")
+    wait_for(lambda: not any(queue_exists(name) for name in old_queues), "dead subscriber MQ remains")
     assert publisher.process.poll() is None
     # Removing the old publisher can reclaim its entry only after dead subscriber refs clear.
     command(publisher, "recreate", "RECREATED")
     assert endpoint_count(peers, "publisher") == 1
     replacement = peers.subscriber()
     wait_connected(replacement)
+    assert_connected_resources(peers, publisher, replacement)
     publish(publisher, 4096, 52)
     stats, _ = receive(replacement, 1, 4096, 52, publisher_pid=publisher.process.pid)
     balanced(stats, 1)

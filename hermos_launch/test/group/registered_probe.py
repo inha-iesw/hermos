@@ -34,6 +34,7 @@ try:
         name=node.get_name(), namespace=node.get_namespace(), topic=node.resolve_topic_name('image'),
         label=node.declare_parameter('label', 'missing').value, tag=args[1], registered=True,
         preload=os.environ.get('LD_PRELOAD'), scoped=os.environ.get('PROBE_SCOPED'),
+        inherited=os.environ.get('PROBE_INHERITED_SECRET'),
         pid=os.getpid(), supervisor=os.getppid())))
     if len(args) > 2:
         while not stopping:

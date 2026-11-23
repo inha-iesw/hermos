@@ -1,9 +1,11 @@
 """Read owned Hermos resources and the kernel's domain-scoped endpoint graph."""
 
 import ctypes
+import errno
 import fcntl
 import os
 from pathlib import Path
+import re
 import time
 
 
@@ -61,25 +63,88 @@ def heap_path(child):
     return Path(f"/dev/shm/hermos@{child.process.pid}")
 
 
-def queues(peers):
-    """List only publish-notification queues belonging to this unique test topic."""
-    return sorted(Path("/dev/mqueue").glob(f"hermos*{peers.topic[1:]}@*"))
+def _notification_targets(pid):
+    """Capture the single subscriber's actual notification fds and epoll watches."""
+    root = Path(f"/proc/{pid}")
+    targets = {}
+    watched = set()
+    for path in (root / "fd").iterdir():
+        try:
+            target = os.readlink(path)
+            if target == "anon_inode:[eventpoll]":
+                info = (root / "fdinfo" / path.name).read_text()
+                watched.update(int(fd) for fd in re.findall(r"^tfd:\s*(\d+)", info, re.M))
+            elif target == "anon_inode:[hermos-subscriber-notify]" or target.startswith("/hermos@"):
+                targets[int(path.name)] = target
+        except FileNotFoundError:
+            continue  # Unrelated transient descriptor closed during enumeration.
+    return targets, watched
+
+
+def _assert_mq_only_kernel(device):
+    # Cmd 35 copies its input before any mutation. A null pointer distinguishes a
+    # supported command (EFAULT) from a module without this ABI (EINVAL/ENOTTY).
+    request = (1 << 30) | (24 << 16) | (0xA6 << 8) | 35
+    with open(device, "rb", buffering=0) as driver:
+        try:
+            fcntl.ioctl(driver, request, 0)
+        except OSError as error:
+            assert error.errno in (errno.EINVAL, errno.ENOTTY), (
+                "subscriber used MQ although the module did not reject cmd 35 as unsupported", error)
+        else:
+            raise AssertionError("notification fd command unexpectedly accepted a null argument")
+
+
+def queue_exists(name):
+    """Check the caller's IPC namespace even when /dev/mqueue shows a different mount."""
+    rt = ctypes.CDLL("librt.so.1", use_errno=True)
+    fd = rt.mq_open(name.encode(), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        error = ctypes.get_errno()
+        if error == errno.ENOENT:
+            return False
+        raise OSError(error, os.strerror(error), name)
+    os.close(fd)
+    return True
 
 
 def cleaned(peers):
     """Require both kernel graph entries and owned filesystem resources to vanish."""
     wait_for(lambda: endpoint_count(peers, "publisher") == 0
              and endpoint_count(peers, "subscriber") == 0, "kernel endpoints remain")
-    wait_for(lambda: not queues(peers), "owned notification queues remain")
+    assert all(child.process.poll() is not None for child in peers.children), "owned peer still live"
+    wait_for(lambda: not any(queue_exists(name) for name in peers.notification_queues),
+             "observed subscriber MQ remains")
     wait_for(lambda: not any(heap_path(child).exists() for child in peers.children),
              "owned shared-memory names remain")
 
 
 def assert_connected_resources(peers, publisher, subscriber):
     """Establish nonvacuous resource/graph evidence before testing removal."""
+    for child in (publisher, subscriber):
+        assert os.path.samefile(f"/proc/{child.process.pid}/ns/ipc", "/proc/self/ns/ipc"), (
+            "the checkpoint queries the graph and MQ names inside the participants' IPC namespace")
     assert endpoint_count(peers, "publisher") == endpoint_count(peers, "subscriber") == 1
     assert heap_path(publisher).exists() and heap_path(subscriber).exists()
-    assert len(queues(peers)) == 1
+    pid = subscriber.process.pid
+    observed = {}
+
+    def attached():
+        targets, watched = _notification_targets(pid)
+        if len(targets) == 1 and targets.keys() <= watched:
+            observed.update(targets)
+            return True
+        return False
+
+    wait_for(attached, f"expected one epoll-attached notification fd in subscriber {pid}")
+    target, = observed.values()
+    if target == "anon_inode:[hermos-subscriber-notify]":
+        return set()
+    _assert_mq_only_kernel(peers.config.device)
+    assert re.fullmatch(r"/hermos@[0-9a-f]{32}-[0-9a-f]{16}@\d+", target), target
+    assert queue_exists(target)
+    peers.notification_queues.add(target)
+    return {target}
 
 
 def heap_mappings(child):

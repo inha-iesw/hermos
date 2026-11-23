@@ -39,6 +39,7 @@ class Peers:
         self.count = count
         self.limit = limit
         self.children = []
+        self.notification_queues = set()
         self.killed = set()
 
     def _start(self, arguments):

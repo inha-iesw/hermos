@@ -1,0 +1,8 @@
+// Explicit CPU message allowlist configured by hermos_add_dds_exporter.
+#include "@source_dir@/gateway.hpp"
+
+int main(int argc, char ** argv)
+{
+  return hermos_dds_export::run(argc, argv, {
+@HERMOS_DDS_EXPORT_TYPES@  });
+}

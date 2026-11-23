@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -31,6 +32,21 @@ inline void register_peer(const std::vector<std::string> & paths)
   {
     throw std::runtime_error("Invalid recovery registration paths");
   }
+  const char * timeout_value = std::getenv("G3_RECOVERY_START_TIMEOUT");
+  double timeout = 10.0;
+  if (timeout_value) {
+    try {
+      const std::string text(timeout_value);
+      std::size_t consumed = 0;
+      timeout = std::stod(text, &consumed);
+      if (consumed != text.size()) {throw std::invalid_argument("trailing characters");}
+    } catch (const std::exception &) {
+      throw std::runtime_error("Invalid recovery startup timeout");
+    }
+  }
+  if (!std::isfinite(timeout) || timeout <= 0) {
+    throw std::runtime_error("Invalid recovery startup timeout");
+  }
   const std::string temporary = std::string(manifest) + ".tmp";
   if (std::filesystem::exists(manifest) || std::filesystem::exists(temporary) ||
     std::filesystem::exists(acknowledgement))
@@ -48,9 +64,6 @@ inline void register_peer(const std::vector<std::string> & paths)
   output.close();
   if (!output) {throw std::runtime_error("Recovery manifest write failed");}
   std::filesystem::rename(temporary, manifest);
-  const char * timeout_value = std::getenv("G3_RECOVERY_START_TIMEOUT");
-  const double timeout = timeout_value ? std::stod(timeout_value) : 10.0;
-  if (!(timeout > 0)) {throw std::runtime_error("Invalid recovery startup timeout");}
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout);
   while (!std::filesystem::exists(acknowledgement)) {
     if (std::chrono::steady_clock::now() >= deadline) {
