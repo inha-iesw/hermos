@@ -54,6 +54,24 @@ source install/hermos/verify/local_setup.bash
 생깁니다. 이 명령은 CPU 패키지와 host 테스트를 실행하며, 커널 모듈 설치·적재나
 실장치 전송까지 준비해 주는 명령은 아닙니다. 장치가 필요한 테스트는 기본적으로 건너뜁니다.
 
+이 검증용 설치는 `Debug`와 `BUILD_TESTING=ON`을 사용합니다. CPU `_Test*` binding과
+관측 hook이 포함되므로 앱 성능 측정이나 배포용 설치로 사용하지 않습니다.
+별도 Release 설치의 재현 가능한 명령은
+[CPU production 빌드](../../experiments/g5/cpu_latency/production.sh)에 있습니다.
+
+```bash
+bash experiments/g5/cpu_latency/production.sh
+source /opt/ros/humble/setup.bash
+source install/hermos/g5/production/local_setup.bash
+```
+
+이 스크립트는 `Release`, `BUILD_TESTING=OFF`로 CPU runtime과 benchmark adapter를 빌드하고,
+heap hook도 `cargo build --release --no-default-features`로 다시 빌드해 설치합니다.
+`BUILD_TESTING=OFF`만으로 Rust 기본 observation feature가 꺼지는 것은 아닙니다.
+앱의 adapter·예제 패키지를 추가할 때도 같은 Release prefix와 테스트 설정을 사용하고,
+backend를 다시 설치했다면 observation 없는 heap hook 설치 단계까지 다시 수행해야 합니다.
+이 prefix에는 아래의 `hermos_cpu_examples` 앱이 포함되지 않습니다.
+
 실제 CPU 전송 프로세스에는 다음 조건이 추가로 필요합니다.
 
 - 현재 소스와 일치하는 커널 모듈·공유 라이브러리·heap hook.
@@ -111,6 +129,19 @@ benchmark의 CPU 등록 코드는 별도 GPU 그룹 시험용이며 독립 CPU w
 CPU 패키지 → repaired CUDA core와 메시지 패키지 → `rclpy_hermos_gpu` 순으로 빌드합니다.
 정확한 명령은 [GPU 빌드 가이드](../../rclpy_hermos_gpu/README.md#build-and-verification)를 따르세요.
 PyTorch는 사용하는 CUDA/장치에 맞게 별도로 준비해야 합니다.
+
+GPU 빌드 가이드의 `gpu-test` 설치도 `Debug`, `BUILD_TESTING=ON`인 검증용입니다.
+설치된 `_TestGate` 등 테스트 binding은 앱에서 사용하지 않습니다. CPU production 설치를
+준비한 뒤 [GPU production 빌드](../../experiments/g5/gpu_latency/production.sh)를 실행하면
+repaired core와 GPU adapter를 별도 prefix에 `Release`, `BUILD_TESTING=OFF`로 설치합니다.
+이 스크립트의 CUDA Toolkit 경로(`/usr/local/cuda-13.2`)는 대상 호스트에 맞아야 합니다.
+
+```bash
+bash experiments/g5/gpu_latency/production.sh
+source install/hermos/g5/production/local_setup.bash
+source install/hermos/g5/gpu-comparison-core/local_setup.bash
+source install/hermos/g5/gpu-comparison/local_setup.bash
+```
 
 GPU 실행에는 현재 소스와 일치하는 device bundle/manifest, 관리자 설치 bootstrap,
 private-epoch supervisor가 필요합니다. [그룹 실행 계약](../../hermos_runtime/README.md)을

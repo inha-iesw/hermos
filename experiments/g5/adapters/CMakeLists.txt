@@ -33,5 +33,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_gpu_fanout ../gpu_fanout/test
     APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../../.."
     TIMEOUT 60)
+  ament_add_pytest_test(test_pynitros_comparison ../pynitros_comparison/test
+    APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../../.."
+    TIMEOUT 60)
 endif()
 ament_package()

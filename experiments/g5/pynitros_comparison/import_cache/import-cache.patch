@@ -1,0 +1,257 @@
+--- /workspace/rclpy_zerocopy_ws/build/hermos/g1/repaired/ros2_cuda_ipc/ros2_cuda_ipc_core/src/subscriber/buffer_mapper.cpp	2026-11-09 09:17:22.877667320 +0000
++++ src/subscriber/buffer_mapper.cpp	2026-11-09 13:34:35.234657535 +0000
+@@ -5,15 +5,23 @@
+ 
+ #include <rcutils/logging_macros.h>
+ 
++#include <atomic>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
++#include <list>
++#include <mutex>
+ #include <new>
++#include <optional>
++#include <unordered_map>
+ #include <utility>
++#include <vector>
+ 
+ #include "ros2_cuda_ipc_core/backend/memory_importer.hpp"
+ #include "ros2_cuda_ipc_core/buffer_metadata/buffer_ref.hpp"
+ #include "admission.hpp"
+ #include "ros2_cuda_ipc_core/detail/read_handle_factory.hpp"
++#include "ros2_cuda_ipc_core/subscriber/ipc_handle_cache.hpp"  // IpcHandleKey and its hash only
+ 
+ #include "ros2_cuda_ipc_core/transport/memory_types.hpp"
+ 
+@@ -29,8 +37,111 @@
+   return handle;
+ }
+ 
++// G1 experiment: bounded import cache, opt-in with ROS2_CUDA_IPC_IMPORT_CACHE=<entries>.
++// Unset or 0 keeps strict mapping unchanged. When enabled, up to <entries> idle imports
++// (VMM mapping + ready event) and their block metadata mappings, keyed by publisher pid,
++// block, device, pool socket and event handle, survive between reads. Per-message admission
++// and the uid-checked BufferRef still gate every read. A cached import holds no read
++// admission, so idle cached mappings are bounded by <entries>, not by H. Cleanup failure of
++// a cached import poisons the epoch. Eviction releases only entries no read is using.
++std::size_t import_cache_capacity() {
++  const char* value = std::getenv("ROS2_CUDA_IPC_IMPORT_CACHE");
++  if (value == nullptr || *value == '\0') return 0;
++  char* end = nullptr;
++  const unsigned long parsed = std::strtoul(value, &end, 10);
++  return (end != nullptr && *end == '\0') ? static_cast<std::size_t>(parsed) : 0;
++}
++
++class ImportCache {
++ public:
++  struct Entry {
++    std::shared_ptr<buffer_metadata::BufferMetadata> metadata;
++    std::shared_ptr<const backend::ImportedResources> imported;
++  };
++
++  explicit ImportCache(std::size_t capacity) : capacity_(capacity) {}
++  ~ImportCache() { clear(); }
++  bool enabled() const noexcept { return capacity_ != 0; }
++
++  std::optional<Entry> find(const IpcHandleKey& key) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    const auto it = entries_.find(key);
++    if (it == entries_.end()) {
++      ++misses_;
++      return std::nullopt;
++    }
++    ++hits_;
++    lru_.splice(lru_.begin(), lru_, it->second.position);
++    return it->second.entry;
++  }
++
++  void erase(const IpcHandleKey& key) {
++    std::vector<Entry> released;
++    {
++      std::lock_guard<std::mutex> lock(mutex_);
++      const auto it = entries_.find(key);
++      if (it == entries_.end()) return;
++      released.push_back(std::move(it->second.entry));
++      lru_.erase(it->second.position);
++      entries_.erase(it);
++      ++evictions_;
++    }
++  }
++
++  void insert(const IpcHandleKey& key, Entry entry) {
++    std::vector<Entry> released;  // destroyed after the lock: release runs CUDA calls
++    {
++      std::lock_guard<std::mutex> lock(mutex_);
++      if (entries_.count(key) != 0) return;
++      for (auto pos = lru_.end(); entries_.size() >= capacity_ && pos != lru_.begin();) {
++        --pos;
++        const auto it = entries_.find(*pos);
++        if (it->second.entry.imported.use_count() == 1) {
++          released.push_back(std::move(it->second.entry));
++          entries_.erase(it);
++          pos = lru_.erase(pos);
++          ++evictions_;
++        }
++      }
++      if (entries_.size() >= capacity_) return;  // every cached import is being read
++      lru_.push_front(key);
++      entries_.emplace(key, Slot{std::move(entry), lru_.begin()});
++    }
++  }
++
++  void clear() noexcept {
++    std::vector<Entry> released;
++    try {
++      std::lock_guard<std::mutex> lock(mutex_);
++      for (auto& item : entries_) released.push_back(std::move(item.second.entry));
++      entries_.clear();
++      lru_.clear();
++      if (capacity_ != 0 && (hits_ != 0 || misses_ != 0)) {
++        RCUTILS_LOG_INFO_NAMED("ros2_cuda_ipc_core.subscriber.buffer_mapper",
++                               "import cache released entries=%zu hits=%zu misses=%zu evictions=%zu",
++                               released.size(), hits_, misses_, evictions_);
++      }
++    } catch (...) {
++    }
++  }
++
++ private:
++  struct Slot {
++    Entry entry;
++    std::list<IpcHandleKey>::iterator position;
++  };
++  const std::size_t capacity_;
++  std::mutex mutex_;
++  std::list<IpcHandleKey> lru_;
++  std::unordered_map<IpcHandleKey, Slot, IpcHandleKeyHash> entries_;
++  std::size_t hits_ = 0;
++  std::size_t misses_ = 0;
++  std::size_t evictions_ = 0;
++};
++
+ std::unique_ptr<detail::MappedPublication> map_descriptor(
+     const std::shared_ptr<detail::ReadEpoch>& epoch,
++    ImportCache& cache,
+     const ros2_cuda_ipc_msgs::msg::BufferCore& msg) {
+   if (msg.publisher_pid == 0 || msg.byte_size == 0 ||
+       msg.byte_size > epoch->max_bytes ||
+@@ -45,9 +156,28 @@
+ 
+   auto admission = detail::admit(epoch);
+   if (!admission) return nullptr;
+-  auto mapping = buffer_metadata::BufferMetadata::attach(
+-      buffer_metadata::shm_name_for_block(msg.publisher_pid, msg.block_id));
++  IpcHandleKey key{};
++  std::optional<ImportCache::Entry> cached;
++  if (cache.enabled()) {
++    key.publisher_pid = msg.publisher_pid;
++    key.block_id = msg.block_id;
++    key.device_id = msg.device_id;
++    key.vmm_socket_path = msg.vmm_socket_path;
++    std::memcpy(key.event.data(), msg.event_handle.data(), key.event.size());
++    cached = cache.find(key);
++  }
++  auto mapping = cached ? cached->metadata
++                        : buffer_metadata::BufferMetadata::attach(
++                              buffer_metadata::shm_name_for_block(msg.publisher_pid, msg.block_id));
+   auto buffer_ref = buffer_metadata::BufferRef::acquire(mapping, msg.uid);
++  if (!buffer_ref.valid() && cached) {
++    // A cached metadata mapping can outlive its publisher object: retry once on a fresh attach.
++    cache.erase(key);
++    cached.reset();
++    mapping = buffer_metadata::BufferMetadata::attach(
++        buffer_metadata::shm_name_for_block(msg.publisher_pid, msg.block_id));
++    buffer_ref = buffer_metadata::BufferRef::acquire(mapping, msg.uid);
++  }
+   if (!buffer_ref.valid()) {
+     RCUTILS_LOG_WARN_NAMED(
+         "ros2_cuda_ipc_core.subscriber.buffer_mapper",
+@@ -60,6 +190,10 @@
+       std::make_unique<buffer_metadata::BufferRef>(std::move(buffer_ref));
+   detail::ReadRefGuard ref_guard{buffer_ref_ptr, admission};
+ 
++  std::shared_ptr<const backend::ImportedResources> imported;
++  if (cached) {
++    imported = cached->imported;
++  } else {
+   const CUipcEventHandle event_handle = to_cuda_event_handle(msg);
+   // Strict mapping has no idle import cache: each admission owns one import.
+   static const backend::VmmFdMemoryImporter importer;
+@@ -82,7 +216,21 @@
+   storage->~ImportedResources();
+   new (storage.get()) backend::ImportedResources(std::move(*opened));
+   auto* raw = storage.release();
+-  std::shared_ptr<const backend::ImportedResources> imported(
++  if (cache.enabled()) {
++    imported = std::shared_ptr<const backend::ImportedResources>(
++        raw, [epoch](const backend::ImportedResources* resource) noexcept {
++          if (backend::release_imported_resources(*resource)) {
++            delete resource;
++            if (ros2_cuda_ipc_core::detail::CudaDeviceContext::cleanup_failed())
++              epoch->poisoned.store(true);
++          } else {
++            epoch->poisoned.store(true);
++            // CUDA resource identity stays allocated; retrying partial cleanup is unsafe.
++          }
++        });
++    cache.insert(key, ImportCache::Entry{mapping, imported});
++  } else {
++  imported = std::shared_ptr<const backend::ImportedResources>(
+       raw, [admission](const backend::ImportedResources* resource) noexcept {
+         if (backend::release_imported_resources(*resource)) {
+           delete resource;
+@@ -93,6 +241,8 @@
+           // CUDA resource identity stays allocated; retrying partial cleanup is unsafe.
+         }
+       });
++  }
++  }
+ 
+   auto publication = detail::ReadHandleFactory::make_publication(
+       std::move(imported), std::move(buffer_ref_ptr),
+@@ -113,8 +263,15 @@
+ class BufferMapper::Impl {
+  public:
+   std::shared_ptr<detail::ReadEpoch> epoch;
++  ImportCache cache{import_cache_capacity()};
+   explicit Impl(Config config)
+-      : epoch(detail::read_epoch(config.max_inflight_reads, config.max_message_bytes)) {}
++      : epoch(detail::read_epoch(config.max_inflight_reads, config.max_message_bytes)) {
++    if (cache.enabled()) {
++      RCUTILS_LOG_INFO_NAMED("ros2_cuda_ipc_core.subscriber.buffer_mapper",
++                             "bounded import cache enabled: %s entries",
++                             std::getenv("ROS2_CUDA_IPC_IMPORT_CACHE"));
++    }
++  }
+ };
+ 
+ BufferMapper::BufferMapper(Config config) : impl_(std::make_unique<Impl>(config)) {}
+@@ -147,7 +304,7 @@
+     const ros2_cuda_ipc_msgs::msg::BufferCore& msg) const {
+   if (ros2_cuda_ipc_core::detail::CudaDeviceContext::cleanup_failed())
+     return nullptr;
+-  return impl_ ? map_descriptor(impl_->epoch, msg) : nullptr;
++  return impl_ ? map_descriptor(impl_->epoch, impl_->cache, msg) : nullptr;
+ }
+ 
+ bool BufferMapper::poisoned() const noexcept {
+@@ -159,9 +316,15 @@
+   if (!impl_) return false;
+   auto& epoch = *impl_->epoch;
+   try {
+-    std::lock_guard<std::mutex> lock(epoch.admission_mutex);
+-    epoch.closing.store(true);
+-    return epoch.reads.load() == 0 && !poisoned();
++    bool idle = false;
++    {
++      std::lock_guard<std::mutex> lock(epoch.admission_mutex);
++      epoch.closing.store(true);
++      idle = epoch.reads.load() == 0 && !poisoned();
++    }
++    // Closing with no reads: release the idle cached imports now (no-op under strict mapping).
++    if (idle) impl_->cache.clear();
++    return idle && !poisoned();
+   } catch (...) {
+     epoch.poisoned.store(true);
+     return false;

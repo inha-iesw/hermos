@@ -1,22 +1,19 @@
 """Validate production inputs before measuring and retain their exact identity."""
 
-import hashlib
-import json
 import os
 from pathlib import Path
 import platform
 import subprocess
 import tarfile
 
+from experiments.g5.evaluation.provenance import (
+    current_cpu_sources, digest, verify_cpu_install, verify_performance_hook)
+
 
 ROOT = Path(__file__).resolve().parents[3]
 PREFIX = ROOT / 'install/hermos/g5/production'
 SOURCE_SUFFIXES = {'.py', '.sh', '.cpp', '.cc', '.c', '.hpp', '.h', '.rs', '.cmake',
                    '.msg', '.in', '.toml'}
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def require_release(cache):
@@ -68,24 +65,30 @@ def archive_sources(identity, output):
             archive.add(path, arcname=name, recursive=False)
 
 
+def require_current_sources():
+    """Bind production CPU artifacts to the current build-time source identities."""
+    try:
+        sources = current_cpu_sources(ROOT)
+        # production.sh installs a feature-checked Cargo hook after manifest generation.
+        # capture() binds this particular hook to that separate build.
+        verify_cpu_install(PREFIX, sources)
+    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(
+            f'production source/artifact identity is invalid; rerun '
+            f'experiments/g5/cpu_latency/production.sh: {error}') from error
+    return sources
+
+
 def capture():
     """Fail closed on instrumented or missing artifacts; do not initialize ROS."""
+    source_identity = require_current_sources()
     for package in ('hermoslib', 'rclpy_hermos', 'g5_benchmark_adapters', 'g5_benchmark_msgs'):
         cache = ROOT / 'build/hermos/g5/production' / package / 'CMakeCache.txt'
         require_release(cache)
     # Include transitive project dependencies such as hermos_cie_config_msgs,
     # not only the four packages whose production build options are checked.
     artifacts = hash_artifacts(PREFIX)
-    fingerprints = list((ROOT / 'build/hermos/g5/heaphook/release/.fingerprint').glob(
-        'hermos_heaphook-*/lib-hermos_heaphook.json'))
-    if len(fingerprints) != 1 or json.loads(fingerprints[0].read_text())['features'] != '[]':
-        raise RuntimeError('heaphook must have no observation feature')
-    hook = PREFIX / 'hermoslib/lib/libhermos_heaphook.so'
-    symbols = subprocess.check_output(['nm', '-D', str(hook)], text=True)
-    if 'hermos_test_' in symbols:
-        raise RuntimeError('instrumented heaphook symbols')
-    if digest(hook) != digest(ROOT / 'build/hermos/g5/heaphook/release/libhermos_heaphook.so'):
-        raise RuntimeError('heaphook install differs from feature-checked artifact')
+    fingerprint = verify_performance_hook(PREFIX, ROOT / 'build/hermos/g5/heaphook/release')
     sources = hash_sources(('experiments/g5', 'rclpy_zc', 'rclpy_hermos_codegen', 'hermos_runtime',
                             'phase4_gpu_core_probe/repair/recovery',
                             'phase4_gpu_core_probe/repair/session',
@@ -98,7 +101,8 @@ def capture():
                 dds_environment={key: os.environ.get(key) for key in dds_keys},
                 cpu_affinity=sorted(os.sched_getaffinity(0)), source_sha256=sources,
                 artifact_sha256=artifacts,
-                heaphook_fingerprint=json.loads(fingerprints[0].read_text()),
+                build_sources=source_identity,
+                heaphook_fingerprint=fingerprint,
                 os_release=Path('/etc/os-release').read_text(),
                 hermos_head=subprocess.check_output(
                     ['git', 'rev-parse', 'HEAD'], cwd=ROOT / 'hermos', text=True).strip(),

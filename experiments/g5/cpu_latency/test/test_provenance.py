@@ -1,5 +1,9 @@
 """Real payload mappings must not be mistaken for loaded executable artifacts."""
 
+import json
+import runpy
+import shutil
+
 import pytest
 
 from experiments.g5.cpu_latency import provenance
@@ -56,3 +60,84 @@ def test_source_archive_inputs_cover_c_headers_templates_and_cargo_config(tmp_pa
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('content\n')
     assert set(provenance.hash_sources(['src'])) == set(wanted)
+
+
+@pytest.fixture
+def production_identity(tmp_path, monkeypatch):
+    root = provenance.ROOT
+    prefix = tmp_path / 'install/hermos/g5/production'
+    producers = {
+        'backend': 'hermos/src/hermoslib/cmake/generate_source_identity.py',
+        'outer': 'hermos_runtime/hermos_runtime/environment/build_manifest.py',
+    }
+    for relative in producers.values():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / relative, path)
+    monkeypatch.setattr(provenance, 'ROOT', tmp_path)
+    monkeypatch.setattr(provenance, 'PREFIX', prefix)
+    sources = {name: runpy.run_path(str(tmp_path / relative))['source_identity'](
+        tmp_path / 'hermos' if name == 'backend' else tmp_path)
+        for name, relative in producers.items()}
+    artifacts = {}
+    for role, package, relative in (
+            ('library', 'hermoslib', 'lib/libhermos.so'),
+            ('registry', 'rclpy_hermos', 'lib/librclpy_hermos_types.so'),
+            ('native', 'rclpy_hermos', 'lib/python/_native.so')):
+        path = prefix / package / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(role.encode())
+        artifacts[role] = dict(package=package, path=relative, sha256=provenance.digest(path))
+    backend = prefix / 'hermoslib/share/hermoslib/source-identity.json'
+    manifest = prefix / 'hermos_runtime/share/hermos_runtime/cpu-manifest.json'
+    backend.parent.mkdir(parents=True)
+    manifest.parent.mkdir(parents=True)
+    backend.write_text(json.dumps(sources['backend']))
+    manifest.write_text(json.dumps(dict(sources=sources, artifacts=artifacts)))
+    return sources, backend, manifest
+
+
+def test_matching_installed_identity_binds_current_sources_and_cpu_artifacts(production_identity):
+    sources, _, _ = production_identity
+    assert provenance.require_current_sources() == sources
+
+
+@pytest.mark.parametrize('relative', ['hermos/src/hermoslib/new.cpp', 'rclpy_zc/new.cpp'])
+def test_changed_source_rejects_stale_production_install(production_identity, relative):
+    path = provenance.ROOT / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('changed source\n')
+    with pytest.raises(RuntimeError, match='rerun.*production.sh'):
+        provenance.require_current_sources()
+
+
+@pytest.mark.parametrize('index', [1, 2])
+def test_missing_build_identity_rejects_production_install(production_identity, index):
+    production_identity[index].unlink()
+    with pytest.raises(RuntimeError, match='rerun.*production.sh'):
+        provenance.require_current_sources()
+
+
+@pytest.mark.parametrize('component', ['backend', 'outer'])
+def test_runtime_manifest_must_match_both_source_identities(production_identity, component):
+    _, _, path = production_identity
+    value = json.loads(path.read_text())
+    value['sources'][component]['tree_sha256'] = '0' * 64
+    path.write_text(json.dumps(value))
+    with pytest.raises(RuntimeError, match='rerun.*production.sh'):
+        provenance.require_current_sources()
+
+
+@pytest.mark.parametrize('role', ['library', 'registry', 'native'])
+def test_modified_installed_binary_rejects_matching_source_manifest(production_identity, role):
+    _, _, path = production_identity
+    artifact = json.loads(path.read_text())['artifacts'][role]
+    (provenance.PREFIX / artifact['package'] / artifact['path']).write_bytes(b'stale binary')
+    with pytest.raises(RuntimeError, match='rerun.*production.sh'):
+        provenance.require_current_sources()
+
+
+def test_capture_checks_source_binding_before_accepting_production_inputs(production_identity):
+    production_identity[1].unlink()
+    with pytest.raises(RuntimeError, match='rerun.*production.sh'):
+        provenance.capture()
