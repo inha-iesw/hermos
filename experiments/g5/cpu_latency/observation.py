@@ -5,6 +5,27 @@ from pathlib import Path
 import re
 
 
+def notification_snapshot():
+    """Record the HERM0S notification descriptors watched by this peer before timing."""
+    from rclpy_hermos.subscription import waitable
+    from .provenance import digest
+
+    targets = []
+    for fd in Path('/proc/self/fd').iterdir():
+        try:
+            if os.readlink(fd) != 'anon_inode:[eventpoll]':
+                continue
+            for line in (Path('/proc/self/fdinfo') / fd.name).read_text().splitlines():
+                if line.startswith('tfd:'):
+                    target = os.readlink(fd.parent / line.split()[1])
+                    if target == 'anon_inode:[hermos-subscriber-notify]' or target.startswith('/hermos@'):
+                        targets.append(target)
+        except FileNotFoundError:
+            continue
+    path = Path(waitable.__file__).resolve()
+    return dict(waitable=str(path), waitable_sha256=digest(path), targets=targets)
+
+
 def smaps_memory(text):
     """Separate process residency from Hermos heap mappings, in kernel KiB units.
 

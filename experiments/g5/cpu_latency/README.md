@@ -112,6 +112,36 @@ The three scenarios share unmeasured control/evidence operations in
 `../harness.py` and clean overlay setup in `../environment.sh`. Payload fill,
 publish and callback timestamp statements remain in their scenario peers.
 
+## Paired CPU fanout measurements
+
+Use a separate Release installation and matching device bundle for each arm.
+In a clean shell with the selected installation sourced and the workspace on
+`PYTHONPATH`, supply absolute paths to a fresh run directory, the installation,
+and the bundle. Run from the workspace root.
+
+```bash
+RCLPY_HERMOS_DEVICE_BUNDLE="$bundle" python3 -B phase4_gpu_core_probe/repair/session/run_device.py \
+  "$run" /usr/bin/python3 -B -m experiments.g5.cpu_latency.fanout run "$run" \
+  --prefix "$prefix" --readers 1 8 --samples 1000
+```
+
+Each reader runs in a separate process. Each case sends 64 KiB at 100 Hz with a
+queue depth of eight and excludes 50 warm-up sends. The run records endpoint
+creation separately, checks the receiver's epoll notification fd before READY,
+and requires all scheduled sequences from every reader. For each sequence,
+end-to-end latency is the interval from the start of filling the message to
+completion by the last reader. The report also records publisher process CPU
+per message and elapsed time inside `publish()`.
+
+Alternate arm and reader-count order across adjacent pairs. Recompute each
+run from its peer records, using one `--pair BEFORE AFTER` per pair and keeping
+both installations available for provenance checks.
+
+```bash
+python3 -B -m experiments.g5.cpu_latency.fanout compare --output comparison.json \
+  --pair "$before_run_1" "$after_run_1" --pair "$before_run_2" "$after_run_2"
+```
+
 ## Remaining G5 scope
 
 The [bounded GPU measurement](../gpu_latency/README.md) now covers five sizes.

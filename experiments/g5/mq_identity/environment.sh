@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Source from the workspace root; preload belongs only to registered peers.
+unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH PYTHONPATH LD_LIBRARY_PATH LD_PRELOAD
+unset CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE
+unset RMW_FASTRTPS_USE_QOS_FROM_XML RMW_FASTRTPS_PUBLICATION_MODE
+export SKIP_DEFAULT_XML=1 PYTHONDONTWRITEBYTECODE=1
+source /opt/ros/humble/setup.bash
+source "$PWD/install/hermos/g5/pynitros-registry-01/cpu/local_setup.bash"
+export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+export HERMOS_BRIDGE_MODE=off HERMOS_NO_DISCOVERY_AGENT=1

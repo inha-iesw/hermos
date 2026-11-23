@@ -12,7 +12,7 @@ import sys
 import time
 
 from .provenance import mapped_objects, require_uninstrumented
-from .observation import cpu_frequency_snapshot, memory_snapshot, thread_snapshot
+from .observation import cpu_frequency_snapshot, memory_snapshot, notification_snapshot, thread_snapshot
 
 
 def emit(event, **values):
@@ -168,13 +168,17 @@ def main():
     try:
         if args.role == 'publisher':
             options = dict(transport='hermos', max_message_bytes=limit) if proposed else {}
+            create_start = time.monotonic_ns()
             endpoint = node.create_publisher(message_type, config['topic'], qos, **options)
+            report['endpoint_create_ns'] = time.monotonic_ns() - create_start
         else:
             options = dict(transport='hermos', limits=SubscriptionLimits(
                 max_messages=protocol['depth'], max_retained_bytes=protocol['depth'] * limit,
                 max_message_bytes=limit)) if proposed else {}
+            create_start = time.monotonic_ns()
             endpoint = node.create_subscription(
                 message_type, config['topic'], callback, qos, **options)
+            report['endpoint_create_ns'] = time.monotonic_ns() - create_start
             executor = SingleThreadedExecutor(context=node.context)
             executor.add_node(node)
         # Native Hermos setup installs handlers. Restore ownership after endpoint creation.
@@ -183,6 +187,8 @@ def main():
         register()
         report['resources_before'] = snapshot(network=protocol.get('network_diagnostics', False))
         report['loaded_objects'] = mapped_objects()
+        if config.get('record_notification'):
+            report['notification'] = notification_snapshot()
         emit('READY', pid=os.getpid())
         pending = b''
         while not stopped:
