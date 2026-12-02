@@ -161,7 +161,8 @@ Use the producer's device and set `max_message_bytes` large enough for its
 `blocks=0` selects a consumer-only peer. The existing GPU launcher registers
 the peer before dispatch and owns shutdown. Use the [GPU Fast DDS UDP
 profile](../../rclpy_hermos_gpu/config/dds/fastdds_udp.xml) on both sides of
-the group's namespace when using Fast DDS.
+the group's namespace when using Fast DDS; see [receive buffer for Image
+readers](#receive-buffer-for-image-readers).
 
 The input must be dense, row-major `uint8` with the configured shape:
 `[height, width]` for `mono8` or `[height, width, 3]` in RGB channel order for
@@ -199,6 +200,38 @@ matched reader (`skipped_unsubscribed`), inputs skipped behind a full queue
 (`skipped_pending`), successful DDS publish calls (`published`), queued Images
 dropped when the last reader left (`dropped_unsubscribed`), and pending Images
 discarded at shutdown (`shutdown_discarded`).
+
+### Receive buffer for Image readers
+
+The GPU profile requests a 16 MiB UDP receive buffer on its transport. Without
+it a Fast DDS reader keeps the 212992-byte socket default and loses Image
+fragments when a burst outruns the reader. In device measurements with 640 × 480
+to 1920 × 1080 RGB Images at 30 Hz and 5 Hz output, readers without the setting
+lost 5 % to 63 % of the published Images and readers that loaded this profile
+lost none. The buffer belongs to the reading process: RViz2, `ros2 bag record`
+and `ros2 topic` receive it only when they load the profile themselves.
+
+```bash
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix rclpy_hermos_gpu)/share/rclpy_hermos_gpu/config/dds/fastdds_udp.xml"
+rviz2    # or: ros2 bag record /debug/image
+```
+
+Linux caps the request at `net.core.rmem_max` and does not report the
+reduction. Check the limit once on each reader host; raising it is an
+administrator decision outside this package:
+
+```bash
+sysctl net.core.rmem_max    # must be at least 16777216
+```
+
+To confirm that a running reader no longer overflows, read the receive-buffer
+error counter before and after a recording, and the per-socket `drops` column:
+
+```bash
+grep -A1 '^Udp:' /proc/net/snmp    # RcvbufErrors must not increase
+cat /proc/net/udp                  # drops must stay 0 for the reader's ports
+```
 
 ## Standard consumers
 
