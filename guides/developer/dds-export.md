@@ -1,9 +1,9 @@
-# Explicit CPU payload export to DDS
+# Export CPU messages and GPU images to DDS
 
-The opt-in CPU exporter copies and serializes selected HERM0S messages into a
-separate DDS topic. Standard `ros2 topic echo/hz` and rosbag consume that topic.
-The native CPU/GPU payload path remains separate. Metadata-only observation is
-described in [observation](observation.md).
+The CPU exporter serializes selected native ROS messages. The [GPU image
+exporter](#export-a-gpu-image) reads a selected GPU tensor and publishes its
+pixels as a DDS `sensor_msgs/msg/Image`. Standard ROS tools can subscribe to
+the output. For topic identities and counters, see [observation](observation.md).
 
 ## Build and select CPU types
 
@@ -43,7 +43,7 @@ The helper installs `hermos_dds_export` as the standalone CPU bootstrap under
 Only the selected message types are accepted. Known CUDA descriptor packages
 (`rclpy_hermos_gpu_msgs`, `ros2_cuda_ipc_msgs`) are rejected: recording IPC
 handles is not recording a GPU tensor. Custom types must also represent CPU
-data, not live GPU resources. GPU image materialization is a separate feature.
+data, not live GPU resources. Use the GPU peer below for image materialization.
 
 `scripts/verify` builds an Image/String exporter and its host acceptance tests.
 Device cases remain opt-in and require the matching module and namespace
@@ -135,6 +135,71 @@ Omitting the peer is the payload-export off state. Keeping a subscriber alive
 while suppressing DDS publication would still consume CPU, native history and
 memory and is not provided as a zero-cost switch.
 
+## Export a GPU image
+
+Add the following peer to the same `HermosPeerGroup` as the GPU producer,
+before starting the group. Omit it to disable export. This example subscribes
+to a tightly packed 640 × 480 RGB tensor on `/camera/frames`.
+
+```python
+from hermos_launch.description import HermosPeer
+
+image_export = HermosPeer(
+    peer_id='image_export', role='gpu',
+    factory='rclpy_hermos_gpu.dds_export.image:create',
+    pool=dict(blocks=0, block_bytes=1, max_reads=1, max_message_bytes=1048576),
+    arguments=[
+        '--input', '/camera/frames', '--output', '/debug/image',
+        '--width', '640', '--height', '480', '--encoding', 'rgb8',
+        '--frame-id', 'camera_optical_frame', '--rate-hz', '30', '--queue-depth', '1',
+    ],
+)
+```
+
+Use the producer's device and set `max_message_bytes` large enough for its
+**entire GPU block**, even when the visible image occupies only part of it.
+`blocks=0` selects a consumer-only peer. The existing GPU launcher registers
+the peer before dispatch and owns shutdown. Use the [GPU Fast DDS UDP
+profile](../../rclpy_hermos_gpu/config/dds/fastdds_udp.xml) on both sides of
+the group's namespace when using Fast DDS.
+
+The input must be dense, row-major `uint8` with the configured shape:
+`[height, width]` for `mono8` or `[height, width, 3]` in RGB channel order for
+`rgb8`. The exporter performs no channel reordering or normalization. A format
+mismatch fails the peer and follows the group's failure policy. Each input's
+descriptor is checked, so the peer fails on the first mismatched input whether
+or not a DDS reader is matched. The Image
+header uses the node's ROS clock at receipt and the configured frame ID.
+`GpuTensor` carries no camera acquisition timestamp or optical frame ID.
+
+The exporter reads on a bound CUDA stream and completes its device-to-host copy
+before releasing the tensor. Only host Images enter the bounded queue. Each
+timer callback publishes at most one Image. The nominal rate controls DDS output.
+
+An input incurs a GPU read and host copy only when the output topic has a
+matched DDS subscription and the queue holds fewer than `queue-depth` Images.
+Any other input is returned inside its callback without a GPU read, so the
+exporter holds no producer block while it skips. With no DDS reader the
+exporter therefore performs no GPU read, host copy or Image construction. With
+input faster than `rate-hz`, the number of copies stays within `queue-depth` of
+the number of published Images.
+
+A queued Image is kept until its timer callback, so later inputs are skipped
+instead of replacing it. A published Image can be older than the newest input
+by up to one output period per queued Image, and the last inputs of a stream
+that stops are not exported if an Image was already waiting. When the last
+reader leaves, queued Images are dropped instead of being held for the next
+reader. The first input after a reader matches is exported; inputs that arrive
+before the publisher observes the match are skipped.
+
+Output uses KEEP_LAST, BEST_EFFORT and VOLATILE. History drops in the native
+transport and losses after DDS publication are independent of these counters.
+On shutdown, the peer logs host copies (`copied`), inputs skipped with no
+matched reader (`skipped_unsubscribed`), inputs skipped behind a full queue
+(`skipped_pending`), successful DDS publish calls (`published`), queued Images
+dropped when the last reader left (`dropped_unsubscribed`), and pending Images
+discarded at shutdown (`shutdown_discarded`).
+
 ## Standard consumers
 
 Do not preload the payload hook into CLI, recorder or replay processes. Use the
@@ -154,5 +219,7 @@ ros2 bag play image-export --remap /debug/image:=/replay/image
 readiness before sending finite test data and stop recording normally to finalize
 the bag. The CPU Image payload, timestamps and encoding are preserved; export
 does not reinterpret or validate application-specific image layouts.
-RViz display, GPU payload export and deployment to other platforms require
-separate acceptance.
+In RViz2, add an **Image** display, select the exported DDS topic, choose
+**Raw** transport and set reliability to **Best Effort**. The GPU export
+example above uses `/debug/image`; record and replay this topic to retain the
+materialized pixels and observation header.

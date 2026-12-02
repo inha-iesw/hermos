@@ -2,6 +2,10 @@
 
 [프로젝트 README](../../README.md) · [환경 준비](setup.md)
 
+GPU 영상을 일반 DDS 토픽으로 내보내려면 기존 그룹에
+[영상 export peer](dds-export.md#export-a-gpu-image)를 추가합니다. 지원하는 입력은
+밀집 `uint8`의 `mono8` 또는 `rgb8`이며, 이 분기에서 픽셀을 호스트로 복사합니다.
+
 GPU는 일반 ROS 메시지 안에 Tensor 데이터를 넣는 대신, GPU 버퍼에 직접 연산하고
 `GpuTensor` descriptor를 전달합니다. descriptor에는 shape·dtype·공유 메모리와 동기화에
 필요한 정보가 들어갑니다. 수신자는 이를 통해 같은 GPU 저장소에 접근합니다.
