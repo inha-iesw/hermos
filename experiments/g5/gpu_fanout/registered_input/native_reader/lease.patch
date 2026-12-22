@@ -1,0 +1,18 @@
+--- a/rclpy_hermos_gpu/tensor/lease.py
++++ b/rclpy_hermos_gpu/tensor/lease.py
+@@ -28,10 +28,14 @@
+     def as_tensor(self, *, stream):
+         """Map and export once on the explicit consumer stream; stale generations raise."""
++        return self._as_tensor_with_reader(stream, read_descriptor)
++
++    def _as_tensor_with_reader(self, stream, reader):
++        """Select the descriptor reader without bypassing map admission or stream checks."""
+         self._runtime._check_admission()
+         if self._exported:
+             raise RuntimeError('GPU lease allows only one Tensor export')
+         handle = validate_torch_stream(stream, self._runtime.device)
+-        descriptor = self.descriptor
++        descriptor = reader(self._message)
+         self._exported = True
+         return as_tensor(
+             lambda: self._runtime._native.map(descriptor, handle, self._owner_id),

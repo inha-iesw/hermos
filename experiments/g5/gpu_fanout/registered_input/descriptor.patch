@@ -1,0 +1,81 @@
+--- a/rclpy_hermos_gpu/tensor/export.py
++++ b/rclpy_hermos_gpu/tensor/export.py
+@@ -52,6 +52,11 @@
+     handle = validate_torch_stream(stream, device)
+     exporter = StreamExport(factory, device, handle)
+     try:
++        # Keep DLPack's actual stream negotiation even when no context switch is needed.
++        current_stream = getattr(torch.cuda, 'current_stream', None)
++        if (current_stream is not None and torch.cuda.current_device() == device
++                and current_stream().cuda_stream == handle):
++            return torch.utils.dlpack.from_dlpack(exporter, copy=False)
+         with torch.cuda.device(device), torch.cuda.stream(stream):
+             return torch.utils.dlpack.from_dlpack(exporter, copy=False)
+     except BaseException:
+--- a/rclpy_hermos_gpu/tensor/layout.py
++++ b/rclpy_hermos_gpu/tensor/layout.py
+@@ -36,21 +36,24 @@
+     return 0 if stream == 1 else stream
+ 
+ 
++_DTYPES = {
++    'torch.int8': (0, 8), 'torch.int16': (0, 16),
++    'torch.int32': (0, 32), 'torch.int64': (0, 64),
++    'torch.uint8': (1, 8), 'torch.uint16': (1, 16),
++    'torch.uint32': (1, 32), 'torch.uint64': (1, 64),
++    'torch.float16': (2, 16), 'torch.float32': (2, 32),
++    'torch.float64': (2, 64),
++}
++
++
+ def torch_arguments(shape, dtype, device, stream, runtime):
+     """Validate Torch dtype/device/stream without silently changing requested storage."""
+     import torch
+ 
+-    names = {
+-        'torch.int8': (0, 8), 'torch.int16': (0, 16),
+-        'torch.int32': (0, 32), 'torch.int64': (0, 64),
+-        'torch.uint8': (1, 8), 'torch.uint16': (1, 16),
+-        'torch.uint32': (1, 32), 'torch.uint64': (1, 64),
+-        'torch.float16': (2, 16), 'torch.float32': (2, 32),
+-        'torch.float64': (2, 64),
+-    }
+-    if not isinstance(dtype, torch.dtype) or str(dtype) not in names:
++    kind = _DTYPES.get(str(dtype)) if isinstance(dtype, torch.dtype) else None
++    if kind is None:
+         raise TypeError('unsupported CUDA Tensor dtype')
+-    code, bits = names[str(dtype)]
++    code, bits = kind
+     dimensions, _ = checked_shape(shape, itemsize=bits // 8,
+                                   maximum=min(runtime.block_bytes, runtime.max_message_bytes))
+     selected = torch.device(device)
+--- a/rclpy_hermos_gpu/endpoint/metadata.py
++++ b/rclpy_hermos_gpu/endpoint/metadata.py
+@@ -64,9 +64,18 @@
+             owner.write(path, generation, value)
+ 
+ 
++_SCALARS = frozenset((
++    'publisher_pid', 'device_id', 'block_id', 'uid', 'byte_size',
++    'dtype_code', 'dtype_bits', 'dtype_lanes', 'byte_offset', 'allocation_bytes',
++))
++
++
+ def _read_field(owner, path, generation, names=()):
+     # Keep recursion at module scope: a local recursive closure would retain its
+     # CPU descriptor owner until cyclic GC, independently of callback lifetime.
++    # The native scalar reader already resolves the path and validates its generation.
++    if names and names[-1] in _SCALARS:
++        return owner.read(path, generation)
+     info = owner.info(path, generation)
+     generation = info['generation']
+     kind = info['kind']
+@@ -82,6 +91,8 @@
+             raise ValueError('GPU descriptor event handle has incorrect length')
+         with owner.buffer(path, generation) as view:
+             return list(view)
++    if names in (('shape',), ('strides',)) and kind == 'sequence':
++        return [owner.read((*path, index), generation) for index in range(info['size'])]
+     return [_read_field(owner, (*path, index), generation, (*names, index))
+             for index in range(info['size'])]
+ 
