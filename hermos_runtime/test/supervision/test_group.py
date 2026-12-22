@@ -223,6 +223,65 @@ def test_live_group_cannot_delete_registered_resources(tmp_path, child_file, ipc
     assert evidence(instance)[0]['removed_resources'] == ipc['removed']
 
 
+@pytest.mark.parametrize('policy', ['ignore', None, 0])
+def test_invalid_exit_policy_is_rejected_before_creating_stage(tmp_path, policy):
+    with pytest.raises(ValueError, match='on_exit'):
+        recovery.Group([dict(argv=['unused'], on_exit=policy)], tmp_path / 'stage')
+    assert not (tmp_path / 'stage').exists()
+
+
+def test_keep_peer_with_resources_prevents_every_ack(tmp_path, child_file, ipc):
+    commands = [dict(id='reader', argv=[sys.executable, str(child_file), 'healthy']),
+                dict(id='writer', argv=[sys.executable, str(child_file), 'resource'], on_exit='keep')]
+    instance = recovery.Group(commands, tmp_path / 'stage')
+    ipc['group'] = instance
+    with pytest.raises(recovery.RecoveryError, match='writer.*keep'):
+        instance.start()
+    assert not list(instance.epoch_dir.glob('*.ack'))
+    assert not evidence(instance)[0]['registered']
+    assert not ipc['removed']
+
+
+def test_keep_exit_is_visible_before_group_cleanup_and_preserved_at_stop(tmp_path, child_file, ipc):
+    commands = [dict(argv=[sys.executable, str(child_file), 'resource']),
+                dict(argv=[sys.executable, str(child_file), 'zero'], on_exit='keep')]
+    instance = recovery.Group(commands, tmp_path / 'stage')
+    ipc['group'] = instance
+    try:
+        instance.start()
+        assert instance.processes[1].wait(timeout=3) == 0
+        instance.record_exit(1)
+        entry = evidence(instance)[0]['peers'][1]
+        assert entry['returncode'] == 0 and entry['on_exit'] == 'keep'
+        assert entry['exit_observed_ns'] > 0
+        assert entry['reclaim'] == 'not_required'
+        assert instance.processes[0].poll() is None
+        assert ipc['pins'] and not ipc['removed']
+    finally:
+        instance.stop()
+    first, second = evidence(instance)[0]['peers']
+    assert first['on_exit'] == 'group' and first['exit_observed_ns'] >= entry['exit_observed_ns']
+    assert second == entry and ipc['removed']
+
+
+def test_exit_timestamp_precedes_wait_for_other_peers(tmp_path, child_file, monkeypatch):
+    instance = group(tmp_path, child_file, 'healthy', 'zero')
+    wait = instance._wait
+    wait_started = []
+
+    def timed_wait(deadline):
+        wait_started.append(recovery.time.time_ns())
+        return wait(deadline)
+
+    monkeypatch.setattr(instance, '_wait', timed_wait)
+    try:
+        instance.start()
+        assert instance.processes[1].wait(timeout=3) == 0
+    finally:
+        instance.stop()
+    assert evidence(instance)[0]['peers'][1]['exit_observed_ns'] <= wait_started[0]
+
+
 def test_replaced_inode_is_preserved_and_forbids_restart(tmp_path, child_file, ipc):
     instance = group(tmp_path, child_file, 'resource')
     ipc['group'] = instance

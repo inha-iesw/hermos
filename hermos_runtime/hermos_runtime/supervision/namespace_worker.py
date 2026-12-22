@@ -57,8 +57,17 @@ def drain_descendants(timeout, record):
 def run_epoch(request, stage, record, control):
     """Run once; the outer owner alone decides whether to create a new namespace."""
     stopped = []
+    stop_fd = None
+
+    def request_stop(number, frame):
+        stopped.append(number)
+        # Python retries an interrupted poll. A readable fd keeps the stop
+        # request visible even if the signal arrived just before the wait.
+        if stop_fd is not None:
+            os.eventfd_write(stop_fd, 1)
+
     for signum in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, lambda number, frame: stopped.append(number))
+        signal.signal(signum, request_stop)
     group = None
     try:
         # Environment is applied only after dropping privilege. It does not load
@@ -73,12 +82,25 @@ def run_epoch(request, stage, record, control):
                                    'peer_start_times': {str(p.pid): process_start_time(p.pid)
                                                         for p in group.processes},
                                    'epoch_dir': str(group.epoch_dir)})
+        keep = {i for i, peer in enumerate(request['commands']) if peer.get('on_exit') == 'keep'}
+        finished = set()
+        stop_fd = os.eventfd(0)
         while True:
             exits = [p.poll() for p in group.processes]
-            if stopped or any(code is not None for code in exits):
+            ended = {i for i, code in enumerate(exits) if code is not None} - finished
+            # A concurrent failure or required peer exit always wins. Without
+            # an owning peer, optional observers cannot keep the group alive.
+            if (stopped or any(i not in keep or exits[i] != 0 for i in ended)
+                    or (ended and len(keep) == len(exits))):
+                break
+            for index in ended:
+                group.record_exit(index)
+            finished.update(ended)
+            control.wait_for_activity(group.live_pidfds, stop_fd)
+            if stopped:
                 break
             try:
-                command = control.read(0.01)
+                command = control.read(0)
             except TimeoutError:
                 continue
             except EOFError:
@@ -90,8 +112,17 @@ def run_epoch(request, stage, record, control):
             peer, data = command['peer'], command['stdin']
             if type(peer) is not int or not 0 <= peer < len(group.processes) or not isinstance(data, str):
                 raise ValueError('invalid peer input')
-            write_pipe(group.processes[peer].stdin.fileno(), (data + '\n').encode(),
-                       request['stop_timeout'])
+            if peer in finished:
+                print(f'peer {peer} has exited; input rejected', file=sys.stderr, flush=True)
+                continue
+            try:
+                write_pipe(group.processes[peer].stdin.fileno(), (data + '\n').encode(),
+                           request['stop_timeout'])
+            except BrokenPipeError:
+                if peer not in keep:
+                    raise
+                # A command already in flight can race a clean consumer exit.
+                print(f'peer {peer} no longer accepts input', file=sys.stderr, flush=True)
         failed = any(code is not None and code != 0 for code in exits)
         epoch = group.stop('owner stop' if stopped else 'peer exit')
         failed |= any(p.returncode != 0 and not (
@@ -104,6 +135,9 @@ def run_epoch(request, stage, record, control):
     except BaseException as error:
         record['error'] = repr(error)
     finally:
+        if stop_fd is not None:
+            fd, stop_fd = stop_fd, None
+            os.close(fd)
         if group is not None:
             try:
                 group.stop('worker final cleanup')

@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -208,8 +209,10 @@ def test_live_descendant_timeout_does_not_kill_or_claim_echild(monkeypatch):
 
 
 def execute_worker(monkeypatch, tmp_path, *, initial=(0, None), final=(0, -15),
-                   sent=((), (15,)), commands=(), stop_error=False, stays_live=False):
+                   sent=((), (15,)), commands=(), stop_error=False, stays_live=False, keep=(),
+                   stop_signal=None):
     calls, forwarded = [], []
+    handlers = {}
     processes = []
     for index, code in enumerate(initial):
         process = SimpleNamespace(pid=100 + index, returncode=code,
@@ -217,11 +220,15 @@ def execute_worker(monkeypatch, tmp_path, *, initial=(0, None), final=(0, -15),
         process.poll = lambda process=process: process.returncode
         processes.append(process)
     class OwnedGroup:
+        live_pidfds = []
+
         def __init__(self, *args):
             self.processes = processes
             self.epoch_dir = tmp_path / 'group/epoch-0'
         def start(self):
             calls.append('start')
+        def record_exit(self, index):
+            calls.append(('exit', index, processes[index].returncode))
         def stop(self, reason):
             calls.append('stop')
             if not stays_live:
@@ -233,6 +240,11 @@ def execute_worker(monkeypatch, tmp_path, *, initial=(0, None), final=(0, -15),
     class Control:
         def __init__(self):
             self.commands = iter(commands)
+        def wait_for_activity(self, pidfds, stop_fd):
+            if stop_signal is not None:
+                handlers[stop_signal](stop_signal, None)
+                assert select.select([stop_fd], [], [], 0)[0] == [stop_fd]
+                calls.append('woken')
         def read(self, timeout):
             message = next(self.commands, EOFError())
             if isinstance(message, Exception):
@@ -248,13 +260,64 @@ def execute_worker(monkeypatch, tmp_path, *, initial=(0, None), final=(0, -15),
     monkeypatch.setattr(worker, 'drain_descendants', drain)
     monkeypatch.setattr(worker, 'shm_inventory', lambda: {'cuda.shm.private': {'bytes': 128}})
     monkeypatch.setattr(worker, 'write_pipe', lambda fd, data, timeout: forwarded.append((fd, data)))
-    monkeypatch.setattr(worker.signal, 'signal', lambda *args: None)
+    monkeypatch.setattr(worker.signal, 'signal', handlers.__setitem__)
     monkeypatch.setattr(os, 'environ', {})
     record = {}
-    worker.run_epoch(dict(commands=[{'argv': ['unused']}], environment={}, cwd=str(tmp_path),
+    peers = [dict(argv=['unused'], on_exit='keep') if i in keep else dict(argv=['unused'])
+             for i in range(len(processes))]
+    worker.run_epoch(dict(commands=peers, environment={}, cwd=str(tmp_path),
                           startup_timeout=1, stop_timeout=0.1), tmp_path, record, Control())
     assert calls[:2] == [('chdir', str(tmp_path)), 'start']
     return record, calls, forwarded
+
+
+def test_keep_success_is_recorded_once_and_remaining_peer_still_receives_commands(
+        monkeypatch, tmp_path):
+    record, calls, forwarded = execute_worker(
+        monkeypatch, tmp_path, keep=(0,),
+        commands=[{'peer': 1, 'stdin': 'one'}, {'peer': 1, 'stdin': 'two'}, {'stop': True}])
+    assert forwarded == [(1001, b'one\n'), (1001, b'two\n')]
+    assert calls.count(('exit', 0, 0)) == 1
+    assert record['returncodes'] == [0, -15] and record['requested_stop']
+    assert record['teardown_complete'] and not record['peer_failed'] and not record['retry_allowed']
+
+
+def test_keep_failure_still_requests_whole_group_recovery(monkeypatch, tmp_path):
+    record, _, forwarded = execute_worker(
+        monkeypatch, tmp_path, keep=(0,), initial=(70, None), final=(70, -15),
+        commands=[{'peer': 1, 'stdin': 'ignored'}])
+    assert not forwarded and record['peer_failed'] and record['retry_allowed']
+
+
+def test_stale_input_for_finished_consumer_is_not_forwarded(monkeypatch, tmp_path, capsys):
+    record, _, forwarded = execute_worker(
+        monkeypatch, tmp_path, keep=(0,),
+        commands=[{'peer': 0, 'stdin': 'late'}, {'peer': 1, 'stdin': 'live'}, {'stop': True}])
+    assert forwarded == [(1001, b'live\n')]
+    assert 'peer 0' in capsys.readouterr().err
+    assert record['teardown_complete'] and not record['peer_failed']
+
+
+def test_keep_success_does_not_mask_simultaneous_failure(monkeypatch, tmp_path):
+    record, _, _ = execute_worker(
+        monkeypatch, tmp_path, keep=(0,), initial=(0, 3), final=(0, 3), sent=((), ()))
+    assert record['peer_failed'] and record['retry_allowed']
+
+
+@pytest.mark.parametrize('keep', [(1,), (0, 1)])
+def test_remaining_keep_peers_do_not_extend_group_lifetime(monkeypatch, tmp_path, keep):
+    record, _, forwarded = execute_worker(
+        monkeypatch, tmp_path, keep=keep, commands=[{'peer': 1, 'stdin': 'ignored'}])
+    assert not forwarded and not record['requested_stop'] and not record['peer_failed']
+
+
+@pytest.mark.parametrize('signum', [signal.SIGTERM, signal.SIGINT])
+def test_supervisor_signal_wakes_idle_worker_and_stops_every_peer(monkeypatch, tmp_path, signum):
+    record, calls, forwarded = execute_worker(
+        monkeypatch, tmp_path, keep=(1,), initial=(None, None), final=(-15, -15),
+        sent=((15,), (15,)), stop_signal=signum, commands=[{'peer': 0, 'stdin': 'ignored'}])
+    assert 'woken' in calls and not forwarded
+    assert record['requested_stop'] and record['teardown_complete'] and not record['retry_allowed']
 
 
 @pytest.mark.parametrize('sent,failed', [([15], False), ([], True), ([9], True)])

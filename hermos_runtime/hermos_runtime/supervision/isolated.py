@@ -153,9 +153,13 @@ class IsolatedEpoch:
             raise
 
     def send(self, peer, line):
-        """Write one command line to a registered peer; replies remain in its log."""
+        """Queue one line for a live peer. Reject a known exited optional peer."""
         if not self.peers or self.result is not None:
             raise RecoveryError('epoch is not running')
+        if (type(peer) is int and 0 <= peer < len(self.commands)
+                and self.commands[peer].get('on_exit') == 'keep'
+                and self._peer_states()[str(self.peers[peer])] != 'alive'):
+            raise RecoveryError(f'peer {peer} is no longer running')
         self._send({'peer': peer, 'stdin': line})
 
     def poll(self):

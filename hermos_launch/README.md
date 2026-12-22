@@ -55,6 +55,13 @@ the backend does not depend on `hermos_runtime`. See [observation](../guides/dev
 for domain/session selection and native counter meanings. Direct peers
 handle INT/TERM with graceful drain and exit zero on success.
 
+By default, a peer that finishes stops the group (`on_exit='group'`).
+Set `on_exit='keep'` on an optional consumer, such as the
+[GPU image exporter](../guides/developer/dds-export.md), to let the other
+peers continue after it drains and exits with code zero. The consumer must
+register no owned IPC resources. A nonzero exit or death by signal still
+triggers whole-group recovery. Stopping the launch stops every remaining peer.
+
 The action validates installed artifacts/device/providers, configures only payload
 peer environments and passes application and ROS arguments separately. The supervisor
 and worker load no native/GPU runtime. CPU/GPU factories share factory parsing,

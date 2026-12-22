@@ -93,3 +93,48 @@ def writer(runtime, arguments):
 
     node.create_timer(0.15, tick)
     return node
+
+
+def controlled_exporter(runtime, arguments):
+    """Exercise the installed exporter's normal drain from inside its own process."""
+    from rclpy_hermos_gpu.dds_export.image import create
+
+    stop = Path(arguments[0]) / 'stop-exporter'
+    node = create(runtime, arguments[1:])
+
+    def check_stop():
+        if stop.exists():
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    node.create_timer(0.02, check_stop)
+    return node
+
+
+def reader(runtime, arguments):
+    """Check every GPU frame across the exporter's exit, recording receive times."""
+    import torch
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
+    from rclpy_hermos import Node, SubscriptionLimits
+    from rclpy_hermos_gpu_msgs.msg import GpuTensor
+    from .peer import write_proof
+
+    directory = Path(arguments[0])
+    node = Node('image_reader', context=runtime.ros_context)
+    stream = node.image_stream = torch.cuda.Stream(device=runtime.device)
+    received = []
+
+    def receive(lease):
+        arrival = time.monotonic_ns()
+        tensor = lease.as_tensor(stream=stream)
+        start = len(received) * 11
+        with torch.cuda.stream(stream):
+            expected = torch.arange(start, start + tensor.numel(), dtype=torch.uint8, device=stream.device)
+            if not torch.equal(tensor.view(-1), expected):
+                raise RuntimeError('missing or corrupt GPU frame')
+        received.append(arrival)
+        write_proof(directory / 'received.json', received)
+
+    node.create_subscription(GpuTensor, '/camera/tensor', receive,
+        QoSProfile(depth=4, reliability=ReliabilityPolicy.BEST_EFFORT),
+        transport='hermos', limits=SubscriptionLimits(4, 16384, 4096))
+    return node

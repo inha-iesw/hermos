@@ -27,6 +27,15 @@ class JsonInput:
     def __init__(self, fd):
         self.fd, self.pending = fd, b''
 
+    def wait_for_activity(self, pidfds, stop_fd):
+        """Block until a peer exits, the owner sends input, or a signal requests stop."""
+        if b'\n' in self.pending:
+            return
+        events = select.poll()
+        for fd in (self.fd, stop_fd, *pidfds):
+            events.register(fd, select.POLLIN)
+        events.poll()
+
     def read(self, timeout):
         deadline = time.monotonic() + timeout
         while b'\n' not in self.pending:

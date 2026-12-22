@@ -44,15 +44,23 @@ class HermosPeer:
     values accept launch substitutions. ``parameters`` accepts existing YAML
     files, not inline dictionaries. ROS settings also honor scoped namespace,
     remaps and parameters. Only the supervisor may restart the whole group.
+
+    With ``on_exit='group'`` (default), a normal exit stops the group.
+    Use ``on_exit='keep'`` for an optional consumer with an empty registered
+    resource inventory. Only exit code zero lets the other peers continue.
     """
 
     def __init__(self, *, peer_id, role, package=None, executable=None, factory=None,
                  registered=False, arguments=(), name=None, namespace=None,
-                 remappings=(), parameters=(), pool=None, providers=(), additional_env=None):
+                 remappings=(), parameters=(), pool=None, providers=(), additional_env=None,
+                 on_exit='group'):
         if not isinstance(peer_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', peer_id):
             raise ValueError('peer_id must be a nonempty name using letters, digits, _ or -')
         if role not in ('cpu', 'gpu', 'metadata'):
             raise ValueError('role must be cpu, gpu or metadata')
+        if on_exit not in ('group', 'keep'):
+            raise ValueError("on_exit must be 'group' or 'keep'")
+        self.on_exit = on_exit
         if factory is not None:
             if package is not None or executable is not None or role == 'metadata':
                 raise ValueError('factory requires a CPU/GPU role and no package/executable')
@@ -106,6 +114,8 @@ class HermosPeer:
     def resolve(self, context, environment):
         """Return the worker command after validation; do not import the application."""
         command = {'id': self.peer_id, 'role': self.role}
+        if self.on_exit != 'group':
+            command['on_exit'] = self.on_exit
         if self.factory is None:
             command['package'] = resolve_value(context, self.package)
             argv = [resolve_value(context, self.executable)]

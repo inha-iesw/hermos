@@ -134,7 +134,7 @@ ros2 run hermos_runtime hermos_supervisor peers.json \
 CLI configuration version 1 accepts only `version` and `commands`. Omitting
 `version` retains the legacy v1 format; unknown versions and fields are errors.
 Each command requires a nonempty string `argv` list and may contain a string
-`env` mapping, `package`, `id`, and `role`. `package` selects a direct executable
+`env` mapping, `package`, `id`, `role`, and `on_exit`. `package` selects a direct executable
 basename under the first matching ament prefix's `lib/<package>` or
 `libexec/<package>`. The name must occur in exactly one location and be executable;
 ambiguous names are rejected. Without `package`,
@@ -220,6 +220,14 @@ owners, duplicate names and arbitrary paths are rejected. Subscribers may
 register an empty inventory. The parent is the sole owner of the stage, and no
 external actor may replace the registered IPC names during the epoch or cleanup.
 
+`on_exit` defaults to `group`, so a successful exit stops the group.
+For an optional consumer, `keep` allows the other peers to continue in the
+same epoch after exit code zero, without consuming a restart. The worker
+rejects a nonempty resource inventory for such a peer before sending any
+ACK. Use `group` for producers, including CPU publishers whose resources
+are absent from the GPU inventory. If all peers are optional the first exit
+stops the group. Supervisor stop requests always apply to the whole group.
+
 Any failed peer triggers whole-group TERM, bounded waiting, then pidfd KILL if
 needed. Every child must be waited before names are removed. Changed inodes
 prevent cleanup and restart. An absent name is allowed after normal peer cleanup.
@@ -237,7 +245,12 @@ error exit and complete group restart; the next epoch disables only the test's
 fault-injection setting.
 
 Each `epoch-N/group/recovery.json` records PID, registration inventory, signals,
-exit codes and application cleanup. `worker.json` records namespace and privilege
+exit codes and application cleanup. A peer's `on_exit`, `returncode`, and
+`exit_observed_ns` (Unix time when exit was observed) identify its outcome.
+A successful optional exit is recorded while the group is running. The
+`reclaim` field distinguishes ordinary drain (`not_required`) from a failed
+exit without individual recovery (`not_attempted`).
+`worker.json` records namespace and privilege
 setup; `worker-result.json` records peer failure, every adopted descendant's
 return code, `ECHILD`, and private shm inventory. `owner.json` records the outer
 owner's independent worker-death confirmation and observed registered-peer

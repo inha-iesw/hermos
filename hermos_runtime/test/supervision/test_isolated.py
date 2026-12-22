@@ -126,6 +126,18 @@ def simulated_epoch(monkeypatch, tmp_path):
     return epoch, state, wrapper
 
 
+def test_cannot_send_to_a_finished_optional_peer(monkeypatch, tmp_path):
+    epoch, state, _ = simulated_epoch(monkeypatch, tmp_path)
+    epoch.commands[0]['on_exit'] = 'keep'
+    epoch.start()
+    messages = list(state['messages'])
+    monkeypatch.setattr(epoch, '_peer_states', lambda: {'9030': 'absent', '9031': 'alive'})
+    with pytest.raises(isolated.RecoveryError, match='peer 0'):
+        epoch.send(0, 'late')
+    assert state['messages'] == messages
+    epoch.stop()
+
+
 def test_owner_pins_actual_worker_before_ack_and_preserves_peer_only_preload(monkeypatch, tmp_path):
     epoch, state, wrapper = simulated_epoch(monkeypatch, tmp_path)
     assert epoch.start() is epoch

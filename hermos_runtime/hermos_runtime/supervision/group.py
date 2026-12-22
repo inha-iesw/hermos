@@ -41,8 +41,10 @@ def validate(commands, startup_timeout, stop_timeout, *, environment=None):
     if any(not math.isfinite(value) or value <= 0 for value in (startup_timeout, stop_timeout)):
         raise ValueError('timeouts must be positive and finite')
     for command in commands:
-        if command.keys() - {'argv', 'env', 'package', 'id', 'role'}:
+        if command.keys() - {'argv', 'env', 'package', 'id', 'role', 'on_exit'}:
             raise ValueError('unknown command fields')
+        if command.get('on_exit', 'group') not in ('group', 'keep'):
+            raise ValueError("on_exit must be 'group' or 'keep'")
         if 'id' in command and (not isinstance(command['id'], str) or
                                not re.fullmatch(r'[A-Za-z0-9_-]+', command['id'])):
             raise ValueError('peer id must use letters, digits, _ or -')
@@ -203,6 +205,7 @@ class Group:
                 self.processes.append(child)
                 self._pidfds.append(None)
                 entry = {'pid': child.pid, 'argv': argv, 'manifest': str(manifest),
+                         'on_exit': command.get('on_exit', 'group'),
                          'id': command.get('id', str(index)), 'role': command.get('role')}
                 self._epoch['peers'].append(entry)
                 try:
@@ -234,6 +237,9 @@ class Group:
                     if (registration.get('version') != 1 or registration.get('pid') != child.pid or
                             not isinstance(registration.get('resources'), list)):
                         raise RecoveryError('registration version, pid or resources is invalid')
+                    if entry['on_exit'] == 'keep' and registration['resources']:
+                        raise RecoveryError(
+                            f"peer {entry['id']} cannot use on_exit='keep' with owned resources")
                     for namespace in ('pid', 'mnt', 'ipc'):
                         own = os.stat(f'/proc/self/ns/{namespace}')
                         peer = os.stat(f'/proc/{child.pid}/ns/{namespace}')
@@ -270,10 +276,28 @@ class Group:
             raise RecoveryError('startup failed: ' + str(error)) from error
         return self
 
+    @property
+    def live_pidfds(self):
+        """Borrow descriptors for exit notification until the next poll or stop."""
+        return [fd for child, fd in zip(self.processes, self._pidfds) if child.returncode is None]
+
+    def _note_exit(self, index):
+        entry = self._epoch['peers'][index]
+        code = self.processes[index].returncode
+        if code is not None and 'returncode' not in entry:
+            entry.update(returncode=code, exit_observed_ns=time.time_ns(),
+                         reclaim='not_required' if code == 0 else 'not_attempted')
+
+    def record_exit(self, index):
+        """Persist an observed consumer exit without releasing any group resources."""
+        self._note_exit(index)
+        self._save()
+
     def _signal(self, signum):
         errors = []
         for index, (child, pidfd) in enumerate(zip(self.processes, self._pidfds)):
             if child.poll() is not None:
+                self._note_exit(index)
                 continue
             try:
                 if pidfd is None:
@@ -287,9 +311,10 @@ class Group:
         return errors
 
     def _wait(self, deadline):
-        for child in self.processes:
+        for index, child in enumerate(self.processes):
             try:
                 child.wait(timeout=max(0.001, deadline - time.monotonic()))
+                self._note_exit(index)
             except subprocess.TimeoutExpired:
                 pass
         return all(child.poll() is not None for child in self.processes)
@@ -329,6 +354,8 @@ class Group:
             errors.extend(self._signal(signal.SIGKILL))
             settled = self._wait(time.monotonic() + self.stop_timeout)
         self._epoch['returncodes'] = [child.poll() for child in self.processes]
+        for index in range(len(self.processes)):
+            self._note_exit(index)
         self._epoch['confirmed_dead'] = settled
         if not settled:
             self._failed = True

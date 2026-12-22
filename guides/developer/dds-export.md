@@ -145,7 +145,7 @@ to a tightly packed 640 × 480 RGB tensor on `/camera/frames`.
 from hermos_launch.description import HermosPeer
 
 image_export = HermosPeer(
-    peer_id='image_export', role='gpu',
+    peer_id='image_export', role='gpu', on_exit='keep',
     factory='rclpy_hermos_gpu.dds_export.image:create',
     pool=dict(blocks=0, block_bytes=1, max_reads=1, max_message_bytes=1048576),
     arguments=[
@@ -158,8 +158,11 @@ image_export = HermosPeer(
 
 Use the producer's device and set `max_message_bytes` large enough for its
 **entire GPU block**, even when the visible image occupies only part of it.
-`blocks=0` selects a consumer-only peer. The existing GPU launcher registers
-the peer before dispatch and owns shutdown. Use the [GPU Fast DDS UDP
+`blocks=0` selects a consumer-only peer. The GPU launcher registers
+the peer before dispatch and owns shutdown. With `on_exit='keep'`, a clean
+exporter exit leaves the camera and other consumers running. Omitting this
+option retains whole-group shutdown. Exporter failure still stops the group
+and follows its restart policy. Use the [GPU Fast DDS UDP
 profile](../../rclpy_hermos_gpu/config/dds/fastdds_udp.xml) on both sides of
 the group's namespace when using Fast DDS; see [receive buffer for Image
 readers](#receive-buffer-for-image-readers).

@@ -160,6 +160,41 @@ def test_installed_gpu_image_cli_and_bag_roundtrip(encoding, relocated):
 
 
 @DEVICE
+def test_normal_exporter_exit_keeps_writer_and_reader_in_same_epoch():
+    with session('rgb8', False, 'observe_exit:=true') as (directory, _, launch):
+        stage, = directory.glob('hermos-group-*/supervisor/epoch-0')
+        evidence = stage / 'group/recovery.json'
+        received = directory / 'received.json'
+
+        def peers():
+            return json.loads(evidence.read_text())['epochs'][0]['peers']
+
+        def arrivals():
+            return json.loads(received.read_text()) if received.exists() else []
+
+        original = [peer['pid'] for peer in peers()]
+        (directory / 'send').touch()
+        until(lambda: len(arrivals()) >= 3, launch, directory)
+        (directory / 'stop-exporter').touch()
+        until(lambda: peers()[1].get('returncode') == 0, launch, directory)
+        observed = time.monotonic_ns()
+        writer, exporter, reader = peers()
+        assert exporter['on_exit'] == 'keep' and 'signals' not in exporter
+        assert 'returncode' not in writer and 'returncode' not in reader
+        until(lambda: len(arrivals()) == 16, launch, directory)
+        times = arrivals()
+        assert times[-2] > observed
+        assert export_counters(directory)['skipped_unsubscribed'] >= 1
+        (directory / 'intervals.json').write_text(json.dumps({
+            'exit_seen_ns': observed, 'intervals_ns': [b - a for a, b in zip(times, times[1:])]}))
+        (directory / 'stop').touch()
+        assert launch.wait(timeout=60) == 0
+        check_group(directory, False)
+        assert [peer['pid'] for peer in peers()] == original
+        assert [peer['returncode'] for peer in peers()] == [0, 0, 0]
+
+
+@DEVICE
 def test_incompatible_tensor_fails_exporter_and_tears_down_group():
     with session('rgb8', False, 'writer_encoding:=mono8') as (directory, _, launch):
         (directory / 'send').touch()

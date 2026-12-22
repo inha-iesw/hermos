@@ -63,6 +63,18 @@ def test_direct_metadata_peer_has_no_preload_and_worker_resolves_package(context
     assert command['env']['HERMOS_BRIDGE_MODE'] == 'off'
 
 
+def test_consumer_can_request_keep_on_normal_exit(context):
+    peer = HermosPeer(peer_id='exporter', role='gpu', factory='app:exporter',
+                      pool=dict(block_bytes=64, max_reads=4, max_message_bytes=64),
+                      on_exit='keep')
+    assert peer.resolve(context, {})['on_exit'] == 'keep'
+
+
+def test_invalid_exit_policy_is_rejected_before_launch():
+    with pytest.raises(ValueError, match='on_exit'):
+        HermosPeer(peer_id='observer', role='cpu', factory='app:observer', on_exit='ignore')
+
+
 @pytest.mark.parametrize('kwargs', [
     dict(role='cpu', package='pkg', executable='ordinary_node'),
     dict(role='gpu', factory='app:factory'),
