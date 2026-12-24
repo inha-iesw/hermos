@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rmw_hermos</name>
+  <version>0.1.0</version>
+  <description>DDS-only HERM0S ROS middleware prototype for ROS 2 Humble.</description>
+  <maintainer email="maintainers@example.com">rclpy zerocopy maintainers</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rmw</depend>
+  <depend>rcutils</depend>
+  <depend version_eq="6.2.10">rmw_fastrtps_cpp</depend>
+  <depend version_eq="6.2.10">rmw_fastrtps_shared_cpp</depend>
+  <depend>tinyxml2_vendor</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>binutils</test_depend>
+  <test_depend>domain_coordinator</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>rclcpp</test_depend>
+  <test_depend>rclcpp_action</test_depend>
+  <test_depend>rcl_interfaces</test_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>rmw_implementation</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>std_srvs</test_depend>
+  <test_depend>tf2_msgs</test_depend>
+
+  <member_of_group>rmw_implementation_packages</member_of_group>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

@@ -7,9 +7,10 @@ source /opt/ros/humble/setup.bash
 colcon --log-base log/hermos/verify build --symlink-install \
   --build-base build/hermos/verify --install-base install/hermos/verify \
   --base-paths . hermos_launch/test/scenarios/cpu hermos_launch/test/scenarios/cpu_export \
-  --packages-up-to rclpy_hermos_adapters rclpy_hermos_test_adapters g5_benchmark_adapters hermos_cpu_examples hermos_cpu_export_examples ros2hermos hermos_cie_thread_configurator \
+  --packages-up-to rclpy_hermos_adapters rclpy_hermos_test_adapters g5_benchmark_adapters hermos_cpu_examples hermos_cpu_export_examples ros2hermos hermos_cie_thread_configurator rmw_hermos \
   --cmake-args -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 source install/hermos/verify/local_setup.bash
+ctest --test-dir build/hermos/verify/rmw_hermos --output-on-failure --no-tests=error
 ctest --test-dir build/hermos/verify/rclpy_hermos_msgs --output-on-failure --no-tests=error
 ctest --test-dir build/hermos/verify/rclpy_hermos --output-on-failure --no-tests=error
 ctest --test-dir build/hermos/verify/rclpy_hermos_codegen --output-on-failure --no-tests=error
