@@ -110,4 +110,5 @@ Fast DDS 15건과 rmw_hermos 21건을 검사했다. 두 프로그램은 ASan·UB
 `bash scripts/verify`가 별도 검증용 설치에서 위 기능 시험과 기존 회귀 시험을 실행한다.
 메모리 검사, 커버리지, 파일 열기 추적과 교대 측정은 별도로 실행했다.
 이 워크스페이스의 기록은 `log/hermos/wp8/`에 있으며 원자료는 Git에 포함하지 않는다.
+[교대 측정 절차와 결과](../experiments/g5/rmw_interop/README.md)는 같은 호스트의 DDS 경로에 한정한다.
 다른 ROS 배포판, 원격 호스트, Cyclone DDS, HERM0S 공유 힙과 CUDA IPC 경로는 이 시험 범위에 포함되지 않는다.

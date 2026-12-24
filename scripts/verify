@@ -46,6 +46,7 @@ python3 -m pytest -q -p no:cacheprovider hermos/src/ros2hermos/test
 python3 -m pytest -q -p no:cacheprovider hermos/src/ros2hermos_discovery_agent/test
 python3 -m pytest -q -p no:cacheprovider phase4_gpu_core_probe/repair/session/test_runner.py
 python3 -m pytest -q -p no:cacheprovider hermos/scripts/test/kunit/test_run_kunit.py
+python3 -m pytest -q -p no:cacheprovider experiments/g5/rmw_interop/test_analysis.py
 if [[ "${G5_VERIFY_GPU_HOST:-0}" == 1 ]]; then
   bash experiments/g5/gpu_latency/verify.sh
 fi
