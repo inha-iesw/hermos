@@ -25,7 +25,7 @@ def _prepare(providers):
     libraries = {path for path in mapped if path.name == 'libhermos.so'}
     if libraries and libraries != {installation.library}:
         raise InstallationError('a different libhermos.so is already loaded')
-    for role in ('registry', 'native'):
+    for role in ('registry', 'session', 'native'):
         expected = installation.artifacts[role]
         matches = {path for path in mapped if path.name == expected.name}
         if matches and matches != {expected}:

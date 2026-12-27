@@ -114,9 +114,9 @@ def resolve_installation(*, providers=(), environment=None):
         raise InstallationError('missing adapter ABI in CPU manifest')
     entries = manifest.get('artifacts')
     packages = dict(library='hermoslib', heaphook='hermoslib',
-                    registry='rclpy_hermos', native='rclpy_hermos')
+                    registry='rclpy_hermos', session='rclpy_hermos', native='rclpy_hermos')
     if not isinstance(entries, dict) or set(entries) != set(packages):
-        raise InstallationError('CPU manifest must identify library, heaphook, registry and native')
+        raise InstallationError('CPU manifest must identify ' + ', '.join(packages))
     paths = {}
     for role, package in packages.items():
         entry = entries[role]

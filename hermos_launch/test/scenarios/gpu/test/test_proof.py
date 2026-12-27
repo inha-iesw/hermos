@@ -30,6 +30,7 @@ def session_installation(tmp_path):
         ('library', 'hermoslib', 'lib/libhermos.so'),
         ('heaphook', 'hermoslib', 'lib/libhermos_heaphook.so'),
         ('registry', 'rclpy_hermos', 'lib/librclpy_hermos_types.so'),
+        ('session', 'rclpy_hermos', 'lib/librclpy_hermos_session.so'),
         ('native', 'rclpy_hermos', 'lib/python3.10/site-packages/rclpy_hermos/_native.so'),
     ):
         path = prefix / relative
@@ -107,7 +108,7 @@ def test_session_guard_rejects_incomplete_or_changed_bundle(session_installation
         installation.verify_session_installation(selected.environment, selected.module)
 
 
-@pytest.mark.parametrize('role', ['native', 'registry'])
+@pytest.mark.parametrize('role', ['native', 'registry', 'session'])
 def test_session_guard_also_validates_other_installed_cpu_artifacts(session_installation, role):
     selected = session_installation
     manifest = json.loads(selected.manifest.read_text())

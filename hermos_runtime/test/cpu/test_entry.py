@@ -62,7 +62,7 @@ from hermos_runtime.cpu import entry
 base = Path(__file__).parent
 installation = Installation(base / 'libhermos_heaphook.so', base / 'libhermos.so',
     Path('/dev/hermos_rclpy'), dict(registry=base / 'librclpy_hermos_types.so',
-    native=base / '_native.so'), dict(module='hermos_rclpy'))
+    session=base / 'librclpy_hermos_session.so', native=base / '_native.so'), dict(module='hermos_rclpy'))
 entry.resolve_installation = lambda **kwargs: installation
 entry.check_device = lambda _: None
 entry.check_python_origin = lambda _: None
@@ -143,17 +143,20 @@ def test_sigterm_reaches_the_execed_application(executable):
             process.wait()
 
 
-def test_mixed_loaded_registry_fails_before_application(monkeypatch, tmp_path):
+@pytest.mark.parametrize('role, name', [
+    ('registry', 'librclpy_hermos_types.so'), ('session', 'librclpy_hermos_session.so')])
+def test_mixed_loaded_library_fails_before_application(monkeypatch, tmp_path, role, name):
     hook = tmp_path / 'libhermos_heaphook.so'
     hook.touch()
     installed = Installation(hook, tmp_path / 'libhermos.so', Path('/dev/hermos_rclpy'),
-        dict(registry=tmp_path / 'librclpy_hermos_types.so', native=tmp_path / '_native.so'), {})
+        dict(registry=tmp_path / 'librclpy_hermos_types.so',
+             session=tmp_path / 'librclpy_hermos_session.so', native=tmp_path / '_native.so'), {})
     monkeypatch.setattr(entry, 'resolve_installation', lambda **_: installed)
     monkeypatch.setattr(entry, 'check_device', lambda _: None)
     monkeypatch.setattr(entry, 'check_extra_preloads', lambda *_: None)
-    monkeypatch.setattr(entry, 'loaded_paths', lambda: {Path('/stale/librclpy_hermos_types.so')})
+    monkeypatch.setattr(entry, 'loaded_paths', lambda: {Path('/stale') / name})
     monkeypatch.delenv('LD_PRELOAD', raising=False)
-    with pytest.raises(InstallationError, match='registry'):
+    with pytest.raises(InstallationError, match=role):
         entry._prepare(())
 
 

@@ -27,6 +27,7 @@ def installation(tmp_path, monkeypatch):
         ('library', 'hermoslib', 'lib/libhermos.so'),
         ('heaphook', 'hermoslib', 'lib/libhermos_heaphook.so'),
         ('registry', 'rclpy_hermos', 'lib/librclpy_hermos_types.so'),
+        ('session', 'rclpy_hermos', 'lib/librclpy_hermos_session.so'),
         ('native', 'rclpy_hermos', 'lib/python3.10/site-packages/rclpy_hermos/_native.so'),
     ):
         path = prefixes[package] / relative
@@ -79,6 +80,18 @@ def test_rejects_stale_overlay_artifact(installation):
     prefixes, _, _, _ = installation
     (prefixes['hermoslib'] / 'lib/libhermos.so').write_bytes(b'stale')
     with pytest.raises(InstallationError, match='digest'):
+        resolve_installation()
+
+
+@pytest.mark.parametrize('damage', ['missing', 'replaced'])
+def test_rejects_damaged_session_library(installation, damage):
+    prefixes, _, _, _ = installation
+    library = prefixes['rclpy_hermos'] / 'lib/librclpy_hermos_session.so'
+    if damage == 'missing':
+        library.unlink()
+    else:
+        library.write_bytes(b'other build')
+    with pytest.raises(InstallationError, match='session'):
         resolve_installation()
 
 

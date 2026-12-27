@@ -37,6 +37,14 @@ install(TARGETS rclpy_hermos_types EXPORT rclpy_hermos_types_targets
 )
 ament_export_targets(rclpy_hermos_types_targets HAS_LIBRARY_TARGET)
 
+# One shared object holds the process-wide session, so every library that uses it in a
+# process sees the same lifetime. It must stay free of Python and CUDA.
+add_library(rclpy_hermos_session SHARED src/session/owner.cpp src/session/native.cpp)
+target_compile_features(rclpy_hermos_session PRIVATE cxx_std_17)
+target_include_directories(rclpy_hermos_session PRIVATE src)
+target_link_libraries(rclpy_hermos_session PRIVATE hermoslib::hermos Threads::Threads)
+install(TARGETS rclpy_hermos_session LIBRARY DESTINATION lib)
+
 add_library(rclpy_hermos_core STATIC
   src/loan.cpp
   src/publisher_worker.cpp
@@ -79,6 +87,7 @@ target_link_libraries(rclpy_hermos_native PUBLIC
   Python3::Module
   rclcpp::rclcpp
   rclpy_hermos_core
+  rclpy_hermos_session
   rclpy_hermos_msgs::rclpy_hermos_msgs__rosidl_generator_cpp
 )
 
@@ -214,6 +223,24 @@ if(BUILD_TESTING)
     rclpy_hermos_msgs::rclpy_hermos_msgs__rosidl_generator_cpp
     Threads::Threads
   )
+
+  ament_add_gtest(test_session_owner test/session/test_owner.cpp src/session/owner.cpp TIMEOUT 60)
+  target_include_directories(test_session_owner PRIVATE src)
+  target_link_libraries(test_session_owner Threads::Threads)
+  ament_add_gtest(test_session_native_owner test/session/test_native_owner.cpp TIMEOUT 60)
+  target_include_directories(test_session_native_owner PRIVATE src)
+  target_link_libraries(test_session_native_owner rclpy_hermos_session hermoslib::hermos)
+  add_executable(rclpy_hermos_session_process test/session/native_process.cpp)
+  target_include_directories(rclpy_hermos_session_process PRIVATE src)
+  target_link_libraries(rclpy_hermos_session_process PRIVATE rclpy_hermos_native)
+  ament_add_pytest_test(test_native_session test/session/test_native_session.py
+    ENV "RCLPY_HERMOS_SESSION_PROCESS=$<TARGET_FILE:rclpy_hermos_session_process>"
+    "RCLPY_HERMOS_SESSION_LIBRARY=$<TARGET_FILE:rclpy_hermos_session>"
+    "RCLPY_HERMOS_SUBSCRIBER=$<TARGET_FILE:rclpy_hermos_shared_buffer_subscriber>"
+    APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/test"
+    TIMEOUT 180)
+  set_tests_properties(test_native_session PROPERTIES
+    LABELS "pytest;system;requires_kernel_module;requires_heaphook")
 
   ament_add_gtest(test_loan_state
     test/test_loan_state.cpp

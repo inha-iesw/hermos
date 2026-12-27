@@ -38,6 +38,7 @@ def main():
         ('library', 'hermoslib', args.backend_prefix, Path('lib/libhermos.so')),
         ('heaphook', 'hermoslib', args.backend_prefix, Path('lib/libhermos_heaphook.so')),
         ('registry', 'rclpy_hermos', args.native_prefix, Path('lib/librclpy_hermos_types.so')),
+        ('session', 'rclpy_hermos', args.native_prefix, Path('lib/librclpy_hermos_session.so')),
         ('native', 'rclpy_hermos', args.native_prefix,
          args.python_dir / 'rclpy_hermos' / ('_native' + sysconfig.get_config_var('EXT_SUFFIX'))),
     ):

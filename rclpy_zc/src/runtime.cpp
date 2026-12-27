@@ -2,7 +2,9 @@
 
 #include "hermos/hermos.hpp"
 #include "rclpy_hermos_msgs/msg/shared_buffer.hpp"
+#include "hermos/hermos_utils.hpp"
 #include "publisher/observation.hpp"
+#include "session/native.hpp"
 #include "subscriber/native.hpp"
 #include "types/native_publisher.hpp"
 #include "types/root.hpp"
@@ -43,31 +45,22 @@ class NativeSession
 {
 public:
   explicit NativeSession(const std::string & node_name)
+  : session_(session::acquire_native(hermos::get_ros_domain_id()))
   {
-    if (hermos::ok()) throw std::runtime_error("Hermos was initialized outside RuntimeCore");
-    hermos::InitOptions init_options;
-    init_options.configure_logging = false;
-    hermos::init(0, nullptr, init_options);
-    try {
-      rclcpp::NodeOptions options;
-      options.start_parameter_services(false);
-      options.start_parameter_event_publisher(false);
-      options.use_clock_thread(false);
-      node = std::make_shared<hermos::Node>(node_name, options);
-    } catch (...) {
-      hermos::shutdown();
-      throw;
-    }
+    rclcpp::NodeOptions options;
+    options.start_parameter_services(false);
+    options.start_parameter_event_publisher(false);
+    options.use_clock_thread(false);
+    node = std::make_shared<hermos::Node>(node_name, options);
   }
-  ~NativeSession()
-  {
-    node.reset();
-    hermos::shutdown();
-  }
-  std::shared_ptr<hermos::Node> node;
 
 private:
+  // Destroyed in reverse: the node, then the shared session, then the adapter's claim.
   SessionClaim claim_;
+  session::Reference session_;
+
+public:
+  std::shared_ptr<hermos::Node> node;
 };
 
 class SharedBufferBackend final : public PublisherBackend

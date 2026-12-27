@@ -115,7 +115,7 @@ C++ 수신 예제는 `ros2 run hermos_cpu_examples cpp_image_reader`, C++ 발행
 이 독립 CPU 실행에는 GPU supervisor나 private GPU epoch가 필요하지 않습니다.
 
 wrapper는 ament가 선택한 `share/hermos_runtime/cpu-manifest.json`을 통해 library·heap hook·
-native extension·registry의 hash와 provider ABI를 확인합니다. prefix는 설치 위치 기준으로
+native extension·registry·session library의 hash와 provider ABI를 확인합니다. prefix는 설치 위치 기준으로
 해석하며, 앱 import 전 환경을 구성하고 `exec`합니다. `LD_PRELOAD`를 터미널 전체에 export할
 필요가 없습니다. 이미 설정한 다른 preload는 절대경로여야 하며 경쟁 allocator는 거부합니다.
 누락 module, 장치 접근 거부, 혼합 artifact 오류를 먼저 해결하세요. CPU 설치에 CUDA/Torch는 필요하지 않습니다.
