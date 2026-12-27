@@ -1,0 +1,179 @@
+--- a/ros2_cuda_ipc_core/include/ros2_cuda_ipc_core/subscriber/buffer_mapper.hpp
++++ b/ros2_cuda_ipc_core/include/ros2_cuda_ipc_core/subscriber/buffer_mapper.hpp
+@@ -44,6 +44,17 @@
+    * Joining a sealed epoch preserves its closing() state until every alias dies.
+    */
+   explicit BufferMapper(Config config);
++
++  /** @brief Per-epoch counters for the isolated fanout experiment. */
++  struct CacheStats {
++    bool enabled = false;
++    std::size_t hits = 0, misses = 0, entries = 0, bytes = 0, bypasses = 0, event_reopens = 0;
++  };
++
++  /** @brief Observe mapping reuse without changing admission.
++   * @return Counts include warm-up and pending reads in this epoch.
++   */
++  CacheStats cache_stats() const;
+   ~BufferMapper();
+ 
+   BufferMapper(BufferMapper&&) noexcept;
+--- a/ros2_cuda_ipc_core/src/subscriber/admission.hpp
++++ b/ros2_cuda_ipc_core/src/subscriber/admission.hpp
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include "cache.hpp"
+ #include <cstdint>
+ #include <memory>
+ #include <mutex>
+@@ -16,6 +17,7 @@
+ // One process epoch shares admission across mapper recreation and aliases.
+ // A failed permit retains itself, its charge, and the poisoned epoch forever.
+ struct ReadEpoch {
++  MappingCache cache{MappingCache::configured()};
+   const std::size_t max_reads;
+   const uint64_t max_bytes;
+   std::atomic<std::size_t> reads{0};
+--- a/ros2_cuda_ipc_core/src/subscriber/buffer_mapper.cpp
++++ b/ros2_cuda_ipc_core/src/subscriber/buffer_mapper.cpp
+@@ -61,26 +61,49 @@
+   detail::ReadRefGuard ref_guard{buffer_ref_ptr, admission};
+ 
+   const CUipcEventHandle event_handle = to_cuda_event_handle(msg);
+-  // Strict mapping has no idle import cache: each admission owns one import.
++  // Reuse is strictly downstream of admission, fresh metadata and the UID check.
++  auto& cache = epoch->cache;
++  const auto* hit = cache.enabled() ? cache.lookup(msg) : nullptr;
+   static const backend::VmmFdMemoryImporter importer;
+   auto storage = std::make_unique<backend::ImportedResources>();
+-  bool cleanup_failed = false;
+-  auto opened = [&]() {
+-    try {
+-      return importer.import(msg, event_handle, &cleanup_failed);
+-    } catch (...) {
++  if (hit) {
++    storage->context = hit->context;
++    storage->dev_ptr = hit->dev_ptr;
++    auto pushed = storage->context->push_current();
++    if (!pushed) return nullptr;
++    auto guard = std::move(pushed).value();
++    const auto result = cuIpcOpenEventHandle(&storage->event, event_handle);
++    if (!guard.try_close()) {
++      admission->retain_failed(admission);
++      (void)storage.release();
++      return nullptr;
++    }
++    if (result != CUDA_SUCCESS) {
++      if (!backend::release_imported_resources(*storage)) {
++        admission->retain_failed(admission);
++        (void)storage.release();
++      }
++      return nullptr;
++    }
++  } else {
++    bool cleanup_failed = false;
++    auto opened = [&]() {
++      try {
++        return importer.import(msg, event_handle, &cleanup_failed);
++      } catch (...) {
++        if (cleanup_failed || ros2_cuda_ipc_core::detail::CudaDeviceContext::cleanup_failed())
++          admission->retain_failed(admission);
++        throw;
++      }
++    }();
++    if (!opened) {
+       if (cleanup_failed || ros2_cuda_ipc_core::detail::CudaDeviceContext::cleanup_failed())
+-        admission->retain_failed(admission);
+-      throw;
++          admission->retain_failed(admission);
++      return nullptr;
+     }
+-  }();
+-  if (!opened) {
+-    if (cleanup_failed || ros2_cuda_ipc_core::detail::CudaDeviceContext::cleanup_failed())
+-        admission->retain_failed(admission);
+-    return nullptr;
+-  }
+-  storage->~ImportedResources();
+-  new (storage.get()) backend::ImportedResources(std::move(*opened));
++    storage->~ImportedResources();
++    new (storage.get()) backend::ImportedResources(std::move(*opened));
++  }
+   auto* raw = storage.release();
+   std::shared_ptr<const backend::ImportedResources> imported(
+       raw, [admission](const backend::ImportedResources* resource) noexcept {
+@@ -94,6 +117,12 @@
+         }
+       });
+ 
++  if (hit) {
++    cache.reopened();
++  } else if (cache.enabled()) {
++    cache.retain(msg, *raw);
++  }
++
+   auto publication = detail::ReadHandleFactory::make_publication(
+       std::move(imported), std::move(buffer_ref_ptr),
+       static_cast<std::size_t>(msg.byte_size), static_cast<int>(msg.device_id),
+@@ -150,6 +179,10 @@
+   return impl_ ? map_descriptor(impl_->epoch, msg) : nullptr;
+ }
+ 
++BufferMapper::CacheStats BufferMapper::cache_stats() const {
++  return impl_ ? impl_->epoch->cache.stats() : CacheStats{};
++}
++
+ bool BufferMapper::poisoned() const noexcept {
+   return ros2_cuda_ipc_core::detail::CudaDeviceContext::cleanup_failed() ||
+          (impl_ && impl_->epoch->poisoned.load());
+@@ -161,7 +194,9 @@
+   try {
+     std::lock_guard<std::mutex> lock(epoch.admission_mutex);
+     epoch.closing.store(true);
+-    return epoch.reads.load() == 0 && !poisoned();
++    if (epoch.reads.load() != 0 || poisoned()) return false;
++    if (!epoch.cache.clear()) epoch.poisoned.store(true);
++    return !poisoned();
+   } catch (...) {
+     epoch.poisoned.store(true);
+     return false;
+--- a/rclpy_hermos_gpu/src/runtime/runtime.hpp
++++ b/rclpy_hermos_gpu/src/runtime/runtime.hpp
+@@ -47,6 +47,7 @@
+ {
+   std::size_t owners{}, pending{}, peak_owners{}, wrapper_events{};
+   std::uint64_t pool_bytes{};
++  Mapper::CacheStats cache;
+ };
+ 
+ class Runtime : public std::enable_shared_from_this<Runtime>
+--- a/rclpy_hermos_gpu/src/runtime/runtime.cpp
++++ b/rclpy_hermos_gpu/src/runtime/runtime.cpp
+@@ -300,7 +300,8 @@
+ {
+   std::lock_guard<std::mutex> lock(mutex_);
+   poll_locked();
+-  return {active_, pending_count_, peak_, active_, blocks_ * bytes_};
++  return {active_, pending_count_, peak_, active_, blocks_ * bytes_,
++    mapper_ ? mapper_->cache_stats() : Mapper::CacheStats{}};
+ }
+ bool Runtime::try_close()
+ {
+--- a/rclpy_hermos_gpu/src/runtime/bindings.cpp
++++ b/rclpy_hermos_gpu/src/runtime/bindings.cpp
+@@ -128,6 +128,13 @@
+       result["peak_owners"] = value.peak_owners;
+       result["wrapper_events"] = value.wrapper_events;
+       result["configured_pool_bytes"] = value.pool_bytes;
++      result["cache_enabled"] = value.cache.enabled;
++      result["cache_hits"] = value.cache.hits;
++      result["cache_misses"] = value.cache.misses;
++      result["cache_entries"] = value.cache.entries;
++      result["cache_bytes"] = value.cache.bytes;
++      result["cache_bypasses"] = value.cache.bypasses;
++      result["event_reopens"] = value.cache.event_reopens;
+       return result;
+     });
+   py::class_<gpu::Loan, std::shared_ptr<gpu::Loan>>(module, "Loan")

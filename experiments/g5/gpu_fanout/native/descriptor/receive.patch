@@ -1,0 +1,102 @@
+--- a/rclpy_zc/src/types/bind_lease_root.cpp
++++ b/rclpy_zc/src/types/bind_lease_root.cpp
+@@ -5,6 +5,7 @@
+ #include <memory>
+ #include <utility>
+ #include "lease_root.hpp"
++#include "reader.hpp"
+ #include "../tensor/bindings.hpp"
+ 
+ namespace py = pybind11;
+@@ -68,6 +69,8 @@
+   py::class_<ReadonlyBufferOwner, std::shared_ptr<ReadonlyBufferOwner>>(
+     module, "_TypedReadonlyBuffer", py::buffer_protocol())
+   .def_buffer(&ReadonlyBufferOwner::buffer);
++  static fanout_rx::Reader reader{sizeof(fanout_rx::View), &fanout_rx::read_view};
++  module.attr("_gpu_reader_v1") = py::capsule(&reader, fanout_rx::api_name);
+   auto root = py::class_<RootLeaseOwner, std::shared_ptr<RootLeaseOwner>>(
+     module, "_RootLeaseOwner");
+   root
+--- a/rclpy_hermos_gpu/src/runtime/bindings.cpp
++++ b/rclpy_hermos_gpu/src/runtime/bindings.cpp
+@@ -1,6 +1,7 @@
+ // Copyright 2026 rclpy zerocopy maintainers
+ // SPDX-License-Identifier: Apache-2.0
+ #include "runtime.hpp"
++#include "snapshot.hpp"
+ #include <pybind11/pybind11.h>
+ #include <pybind11/stl.h>
+ #include <limits>
+@@ -12,6 +13,7 @@
+ #endif
+ namespace
+ {
++std::size_t native_snapshots{};  // Accessed only while holding the GIL.
+ py::dict as_dict(const gpu::Message & message)
+ {
+   py::dict core;
+@@ -90,6 +92,7 @@
+   bind_test_gate(module);
+ #endif
+   module.doc() = "Single-process CUDA core, stream-bound Tensor ownership and drain.";
++  py::class_<fanout_rx::Snapshot>(module, "_GpuSnapshot");
+   py::class_<gpu::Runtime, std::shared_ptr<gpu::Runtime>>(module, "Runtime")
+   .def(py::init([](py::handle blocks, py::handle bytes, py::handle device,
+       py::handle reads, py::handle maximum) {
+@@ -108,6 +111,19 @@
+       py::gil_scoped_release release;
+       return runtime.borrow(std::move(dimensions), c, b, s, o);
+     })
++  .def_static("_snapshot_lease", [](py::object owner) {
++      auto result = fanout_rx::snapshot(std::move(owner));
++      ++native_snapshots;
++      return result;
++    })
++  .def("map", [](gpu::Runtime & runtime, fanout_rx::Snapshot & descriptor,
++      std::uintptr_t stream, std::uint64_t owner) {
++      if (descriptor.used) {throw py::value_error("GPU snapshot already consumed");}
++      descriptor.used = true;
++      auto message = std::move(descriptor.message);
++      py::gil_scoped_release release;
++      return runtime.map(std::move(message), stream, owner);
++    })
+   .def("map", [](gpu::Runtime & runtime, py::dict descriptor,
+       std::uintptr_t stream, std::uint64_t owner) {
+       auto message = from_dict(descriptor);
+@@ -123,6 +139,7 @@
+   .def_property_readonly("stats", [](gpu::Runtime & runtime) {
+       const auto value = runtime.stats();
+       py::dict result;
++      result["native_snapshots"] = native_snapshots;
+       result["active_owners"] = value.owners;
+       result["pending_owners"] = value.pending;
+       result["peak_owners"] = value.peak_owners;
+--- a/rclpy_hermos_gpu/rclpy_hermos_gpu/tensor/lease.py
++++ b/rclpy_hermos_gpu/rclpy_hermos_gpu/tensor/lease.py
+@@ -1,8 +1,13 @@
+ """Descriptor retention remains separate from acquiring a GPU read handle."""
++
++import os
+ 
+ from .export import as_tensor
+ from .layout import validate_torch_stream
+ from ..endpoint.metadata import read_descriptor
++
++
++_NATIVE_RX = os.environ.get('HERMOS_G5_NATIVE_RX') == '1'
+ 
+ 
+ class TensorLease:
+@@ -31,7 +36,11 @@
+         if self._exported:
+             raise RuntimeError('GPU lease allows only one Tensor export')
+         handle = validate_torch_stream(stream, self._runtime.device)
+-        descriptor = self.descriptor
++        # DDS and other subclasses retain their own descriptor and shutdown checks.
++        snapshot = None
++        if _NATIVE_RX and type(self) is TensorLease:
++            snapshot = getattr(self._runtime._native, '_snapshot_lease', None)
++        descriptor = self.descriptor if snapshot is None else snapshot(self._message._owner)
+         self._exported = True
+         return as_tensor(
+             lambda: self._runtime._native.map(descriptor, handle, self._owner_id),
