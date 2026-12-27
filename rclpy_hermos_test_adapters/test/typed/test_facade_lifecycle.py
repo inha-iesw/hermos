@@ -50,7 +50,7 @@ def test_peer_exit_preserves_survivor_and_supports_endpoint_and_process_replacem
         subscriber = peers.start('subscriber')
         expected_count = 1
     assert survivor.process.pid == survivor_pid and survivor.process.poll() is None
-    wait_connected(subscriber)
+    peers.connected(publisher, subscriber)
     transfer(publisher, subscriber, expected_count)
     peers.stop(subscriber)
     peers.stop(publisher)

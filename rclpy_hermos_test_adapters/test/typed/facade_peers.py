@@ -5,6 +5,7 @@ import signal
 import sys
 import uuid
 
+from checkpoint.resources import assert_connected_resources
 from system_runtime import command, Probe, wait_connected
 
 
@@ -17,6 +18,7 @@ class TypedPeers:
         self.environment = config.child_environment(20 + uuid.uuid4().int % 180)
         self.children = []
         self.killed = set()
+        self.notification_queues = set()
 
     def start(self, mode):
         """Start one public Node endpoint using the independent native layout oracle."""
@@ -32,8 +34,13 @@ class TypedPeers:
         """Connect two Python processes before admitting any payload."""
         subscriber = self.start('subscriber')
         publisher = self.start('publisher')
-        wait_connected(subscriber)
+        self.connected(publisher, subscriber)
         return publisher, subscriber
+
+    def connected(self, publisher, subscriber):
+        """Record what the only pair really uses, so cleaned() can check its removal."""
+        wait_connected(subscriber)
+        assert_connected_resources(self, publisher, subscriber)
 
     def stop(self, child, mode='normal'):
         """Require actual signal observation and cleanup from exactly the owned peer."""
