@@ -5,6 +5,7 @@ the descriptor transport; CUDA allocation, generation and DLPack ownership remai
 the production runtime's responsibility.
 """
 
+from rclpy_hermos import ResourceBusy
 from rclpy_hermos_gpu.tensor.layout import normalized_stream, torch_arguments
 from rclpy_hermos_gpu.tensor.lease import TensorLease
 from rclpy_hermos_gpu.tensor.loan import TensorLoan
@@ -106,7 +107,7 @@ class DDSPublisher:
         self._closing = True
         self._gpu_runtime.poll()
         if self._gpu_runtime._native.owner_active(self._owner_id):
-            raise RuntimeError('DDS GPU publisher close: active native owners; release and retry')
+            raise ResourceBusy('DDS GPU publisher close: active native owners; release and retry')
         self._node.destroy_publisher(self._publisher)
         self._closed = True
         self._gpu_runtime._remove_endpoint(self)
@@ -149,7 +150,7 @@ class DDSSubscription:
         self._closing = True
         self._gpu_runtime.poll()
         if self._gpu_runtime._native.owner_active(self._owner_id):
-            raise RuntimeError(
+            raise ResourceBusy(
                 'DDS GPU subscription close: active native owners; release and retry')
         self._node.destroy_subscription(self._subscription)
         self._closed = True
