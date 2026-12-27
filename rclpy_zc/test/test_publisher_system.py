@@ -185,7 +185,7 @@ def test_actual_alias_exception_and_active_close_recover(backend_pair):
 
     publisher.send("close-active 32")
     recovered = publisher.wait_event("ACTIVE_CLOSE_RECOVERED")
-    assert recovered["blocked"] == "RuntimeError"
+    assert recovered["blocked"] == "ResourceBusy"
     wait_connected(subscriber)
     _publish_and_receive(publisher, subscriber, 32, 402)
 
