@@ -1,0 +1,175 @@
+--- a/rclpy_zc/include/rclpy_hermos/publisher_worker.hpp
++++ b/rclpy_zc/include/rclpy_hermos/publisher_worker.hpp
+@@ -80,10 +80,10 @@
+ };
+ 
+ /**
+- * @brief Typed-publisher operations that must run on the publisher worker.
++ * @brief Serialized typed publisher operations for the private G5 build.
+  *
+- * Implementations own at most one unpublished native message. All methods are invoked by the
+- * same worker OS thread.
++ * Construction, destruction and multi-call loans stay on the worker thread.
++ * G5 also permits one whole native GPU descriptor transaction on the caller.
+  */
+ class PublisherBackend
+ {
+@@ -100,7 +100,7 @@
+   virtual BorrowedStorage borrow(std::size_t size) = 0;
+ 
+   /**
+-   * @brief Borrow a default-constructed root on the publisher worker.
++   * @brief Borrow a default-constructed root on the transaction thread.
+    * @return Non-null root retained by the backend until publish or cancel.
+    * @throws std::logic_error when this backend supports only SharedBuffer borrows.
+    */
+@@ -113,7 +113,7 @@
+    */
+   virtual void publish() = 0;
+ 
+-  /** @brief Destroy the currently borrowed unpublished message on the worker thread. */
++  /** @brief Destroy the unpublished message on its borrowing thread. */
+   virtual void cancel() noexcept = 0;
+ };
+ 
+@@ -185,18 +185,19 @@
+   PublisherRootResult borrow_root(std::uintptr_t publisher_id);
+ 
+   /**
+-   * @brief Borrow, fill and publish a root in one synchronous worker command.
+-   *
+-   * Borrow/fill failures cancel on the worker; publish is terminal even on failure.
++   * @brief Borrow, fill and publish a root in one synchronous command.
++   *
++   * Borrow/fill failures cancel on the borrowing thread. Publish is terminal even on failure.
+    * The callback must not call Python or submit another worker command.
+    *
+    * @param[in] publisher_id Endpoint identity; no other loan may be active.
+    * @param[in] fill Non-null native callback receiving the borrowed root and argument.
+    * @param[in,out] argument Caller-owned task valid through completion; may be null.
++   * @param[in] direct Run the fused GPU descriptor operation on the caller under the same locks.
+    * @return Validation or backend/callback result with no active loan left behind.
+    */
+   PublisherWorkerResult publish_root(
+-    std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument);
++    std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument, bool direct = false);
+ 
+ 
+   /**
+--- a/rclpy_zc/src/types/publish_plan.cpp
++++ b/rclpy_zc/src/types/publish_plan.cpp
+@@ -4,6 +4,7 @@
+ #include "storage.hpp"
+ #include "../publisher/observation.hpp"
+ #include <cstring>
++#include <cstdlib>
+ 
+ namespace rclpy_hermos::types
+ {
+@@ -79,6 +80,11 @@
+     throw std::invalid_argument("descriptor plan belongs to another schema");
+   }
+   Task task{descriptor, maximum, plan};
+-  return worker.publish_root(publisher_id, fill, &task);
++  static const bool direct = [] {
++      const auto mode = std::getenv("HERMOS_G5_DIRECT_TX");
++      return mode && std::strcmp(mode, "1") == 0;
++    }();
++  return worker.publish_root(publisher_id, fill, &task,
++    direct && descriptor.ros_type == "rclpy_hermos_gpu_msgs/msg/GpuTensor");
+ }
+ }  // namespace rclpy_hermos::types
+--- a/rclpy_zc/src/publisher_worker.cpp
++++ b/rclpy_zc/src/publisher_worker.cpp
+@@ -1,6 +1,7 @@
+ #include "rclpy_hermos/publisher_worker.hpp"
+ #include "publisher/observation.hpp"
+ 
++#include <atomic>
+ #include <condition_variable>
+ #include <map>
+ #include <mutex>
+@@ -9,6 +10,10 @@
+ #include <utility>
+ namespace rclpy_hermos
+ {
++extern "C" std::uint32_t hermos_get_borrowed_publisher_num();
++std::atomic<std::uint64_t> g5_caller_publications{};
++std::atomic<std::uint64_t> g5_worker_publications{};
++
+ void check_worker_result(const char * operation, const PublisherWorkerResult & result)
+ {
+   if (result.failure) {std::rethrow_exception(result.failure);}
+@@ -129,7 +134,7 @@
+     return {completion.error, completion.root, completion.region.generation, completion.failure};
+   }
+   PublisherWorkerResult publish_root(
+-    const std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument)
++    const std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument, bool direct)
+   {
+     std::lock_guard<std::mutex> api_lock(api_mutex_);
+     std::unique_lock<std::mutex> state_lock(state_mutex_);
+@@ -138,10 +143,23 @@
+     if (!fill) return error_result(PublisherWorkerError::kOperationFailed);
+     CommandSlot slot{Command::kPublishRoot, publisher_id, 0U, 0U, nullptr,
+       nullptr, argument, fill};
++    if (direct) {
++      // api_mutex_ excludes close/stop. With no active loan or queued cancel the
++      // worker is idle. Keep both locks until the caller's heap mode is restored.
++      if (command_ready_ || hermos_get_borrowed_publisher_num() != 0U) {
++        return error_result(PublisherWorkerError::kBusy);
++      }
++      const auto result = command_result(execute(slot));
++      if (hermos_get_borrowed_publisher_num() != 0U) std::terminate();
++      if (result.error == PublisherWorkerError::kNone) ++g5_caller_publications;
++      return result;
++    }
+ #ifdef BUILD_TESTING
+     observation::enqueued(false);
+ #endif
+-    return command_result(submit(state_lock, std::move(slot)));
++    const auto result = command_result(submit(state_lock, std::move(slot)));
++    if (result.error == PublisherWorkerError::kNone) ++g5_worker_publications;
++    return result;
+   }
+   PublisherWorkerResult operate(
+     const std::uintptr_t publisher_id, const std::uint64_t generation,
+@@ -433,8 +451,8 @@
+ PublisherRootResult PublisherWorker::borrow_root(const std::uintptr_t publisher_id)
+ {return impl_->borrow_root(publisher_id);}
+ PublisherWorkerResult PublisherWorker::publish_root(
+-  const std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument)
+-{return impl_->publish_root(publisher_id, fill, argument);}
++  const std::uintptr_t publisher_id, void (*fill)(void *, void *), void * argument, bool direct)
++{return impl_->publish_root(publisher_id, fill, argument, direct);}
+ PublisherWorkerResult PublisherWorker::operate(
+   const std::uintptr_t publisher_id, const std::uint64_t generation,
+   void (*operation)(void *), void * argument)
+--- a/rclpy_zc/src/bind_publisher.cpp
++++ b/rclpy_zc/src/bind_publisher.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include <pybind11/pybind11.h>
+ 
++#include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <exception>
+@@ -22,6 +23,7 @@
+ 
+ namespace rclpy_hermos
+ {
++extern std::atomic<std::uint64_t> g5_caller_publications, g5_worker_publications;
+ namespace
+ {
+ void throw_loan_error(const char * operation, const LoanError error)
+@@ -280,6 +282,9 @@
+   auto publisher = py::class_<PublisherHandle, std::shared_ptr<PublisherHandle>>(
+     module, "PublisherHandle");
+   bind_publisher_methods(publisher);
++  module.def("_g5_publisher_counts", []() {
++      return py::make_tuple(g5_worker_publications.load(), g5_caller_publications.load());
++    });
+   publisher.def("_publish_fields", [](PublisherHandle & handle, py::handle input) {
+       const auto plan = types::prepare_publish_fields(handle.typed_descriptor().ops->root, input);
+       py::gil_scoped_release release;
