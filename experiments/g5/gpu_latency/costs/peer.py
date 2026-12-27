@@ -79,6 +79,9 @@ class NativeRuntimeProxy(_Proxy):
     def map(self, *args, **kwargs):
         return self._recorder.call('map', self._target.map, *args, **kwargs)
 
+    def _snapshot_lease(self, owner):
+        return self._recorder.call('descriptor_decode', self._target._snapshot_lease, owner)
+
 
 class _MetadataOwnerProxy(_Proxy):
     def resize(self, *args, **kwargs):

@@ -14,6 +14,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from experiments.g5.cpu_latency.peer import (
     emit, observe_sample_boundary, snapshot, warmup_snapshot_due)
 from experiments.g5.cpu_latency.provenance import mapped_objects, require_uninstrumented
+from experiments.g5.gpu_latency.costs.readiness import readiness_observer
 from rclpy_hermos_gpu_msgs.msg import GpuTensor
 
 
@@ -55,8 +56,20 @@ def factory(runtime, arguments, *, observer=None):
         raise ValueError('sequence must fit a nonnegative int64')
     size = config['size']
     node = Node(f'g5_gpu_{role}_{os.getpid()}', context=runtime.ros_context)
+    if config.get('serial_close'):
+        from experiments.g5.gpu_fanout.diagnostics.close import guard_node
+        guard_node(node, config, config_path, output_path)
     stream = torch.cuda.Stream(device=runtime.device)
-    completion = torch.cuda.Event(enable_timing=False) if role == 'subscriber' else None
+    blocking = role == 'subscriber' and config.get('blocking', False)
+    completion = torch.cuda.Event(blocking=blocking) if role == 'subscriber' else None
+    packed = None
+    fill = None
+    if role == 'publisher' and config.get('packed_fill'):
+        from experiments.g5.gpu_fanout.native.fastpath.runtime import PackedFill
+        fill = PackedFill(torch, stream, config['fast_id'])
+    if role == 'subscriber' and config.get('packed_sum'):
+        from experiments.g5.gpu_fanout.native.fastpath.runtime import PackedSum
+        packed = PackedSum(torch, stream, config['fast_id'])
     # These caller-owned objects must outlive every pending owner during shutdown.
     node.gpu_benchmark_stream = stream
     node.gpu_benchmark_completion = completion
@@ -66,6 +79,7 @@ def factory(runtime, arguments, *, observer=None):
                   resource_diagnostics=config.get('resource_diagnostics', False),
                   time_namespace=os.readlink('/proc/self/ns/time'),
                   diagnostic_dtoh_bytes_per_sample=16 if role == 'subscriber' else 0)
+    observe_ready = readiness_observer(report, stream, completion)
     ready = started = finished = False
     pending = b''
 
@@ -86,7 +100,9 @@ def factory(runtime, arguments, *, observer=None):
         if tuple(tensor.shape) != (size,) or tensor.dtype != torch.uint8:
             raise RuntimeError('unexpected GPU payload layout')
         with torch.cuda.stream(stream):
-            checksum = tensor.sum(dtype=torch.int64)
+            if observe_ready is not None:
+                observe_ready()
+            checksum = packed(tensor) if packed is not None else tensor.sum(dtype=torch.int64)
             completion.record(stream)
         if observer is None:
             completion.synchronize()
@@ -123,21 +139,39 @@ def factory(runtime, arguments, *, observer=None):
             limits=SubscriptionLimits(config['max_reads'], config['max_retained_bytes'],
                                       config['descriptor_bytes']))
 
+    if role == 'publisher' and config.get('capacity'):
+        report['pool_full'] = []
+
     def publish_one():
         sequence = len(records)
         if observer is not None:
             observer.begin()
         fill_started = time.monotonic_ns()
-        with endpoint.borrow_tensor((size,), torch.uint8, f'cuda:{runtime.device}', stream) as loan:
+        try:
+            borrowed = endpoint.borrow_tensor((size,), torch.uint8, f'cuda:{runtime.device}', stream)
+        except RuntimeError as error:
+            # A skipped timer tick invalidates capacity even if every ID eventually arrives.
+            # Never retry a failed publication or a committed generation.
+            if not config.get('capacity') or str(error) != 'GPU pool full':
+                raise
+            report['pool_full'].append([sequence, fill_started])
+            if len(report['pool_full']) > total_count * 2:
+                raise RuntimeError('persistent GPU pool exhaustion') from error
+            return
+        with borrowed as loan:
             tensor = loan.as_tensor()
             if observer is not None:
                 fill_commands_started = time.monotonic_ns()
             with torch.cuda.stream(stream):
-                tensor.fill_(sequence % 251)
-                header = tensor[:8].view(torch.int64)
-                header.fill_(sequence)
-            # Both views own writable storage; public publish rejects surviving aliases.
-            del header, tensor
+                if fill is None:
+                    tensor.fill_(sequence % 251)
+                    header = tensor[:8].view(torch.int64)
+                    header.fill_(sequence)
+                    del header
+                else:
+                    fill(tensor, sequence)
+            # Public publish rejects surviving writable aliases.
+            del tensor
             published = time.monotonic_ns()
             if observer is not None:
                 observer.record_span('fill_and_alias_release', fill_commands_started, published)
@@ -183,6 +217,14 @@ def factory(runtime, arguments, *, observer=None):
                 runtime.poll()
                 report['resources_after'] = snapshot()
                 report['runtime_after'] = runtime.stats
+                if packed is not None:
+                    report['packed_calls'] = packed.calls
+                if fill is not None:
+                    report['fill_calls'] = fill.calls
+                if blocking:
+                    report['blocking_wait'] = True
+                if role == 'publisher' and config.get('arm') in ('W', 'D'):
+                    report['publisher_counts'] = _native._g5_publisher_counts()
                 if observer is not None:
                     observer.save(output_path, config, role)
                 with output_path.open('x') as output:

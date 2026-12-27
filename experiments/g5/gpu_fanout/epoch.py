@@ -41,7 +41,7 @@ def drain_subscribers(events, indices, expected, *, timeout=5):
     return counts
 
 
-def execute_fanout(commands, path, *, expected, period_ns, startup_timeout=150):
+def execute_fanout(commands, path, *, expected, period_ns, startup_timeout=150, serial_close=False):
     """Save every report before stopping peers, retaining teardown even on error."""
     from hermos_runtime.supervision.isolated import IsolatedEpoch
 
@@ -68,6 +68,8 @@ def execute_fanout(commands, path, *, expected, period_ns, startup_timeout=150):
         for index in range(peers):
             epoch.send(index, 'finish')
             events.receive(index, 'SAVED', timeout=60)
+        if serial_close:
+            (path / 'last-saved.json').write_text(str(time.monotonic_ns()) + '\n')
     finally:
         evidence = epoch.stop()
         (path / 'teardown.json').write_text(json.dumps(evidence, indent=2) + '\n')
