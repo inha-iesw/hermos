@@ -3,10 +3,12 @@
 import json
 import runpy
 import shutil
+import tarfile
 
 import pytest
 
 from experiments.g5.cpu_latency import provenance
+from experiments.g5.evaluation import provenance as evaluation
 
 
 @pytest.mark.parametrize('legacy_name', ['agnocast', 'herm0s'])
@@ -83,6 +85,7 @@ def production_identity(tmp_path, monkeypatch):
     for role, package, relative in (
             ('library', 'hermoslib', 'lib/libhermos.so'),
             ('registry', 'rclpy_hermos', 'lib/librclpy_hermos_types.so'),
+            ('session', 'rclpy_hermos', 'lib/librclpy_hermos_session.so'),
             ('native', 'rclpy_hermos', 'lib/python/_native.so')):
         path = prefix / package / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +131,40 @@ def test_runtime_manifest_must_match_both_source_identities(production_identity,
         provenance.require_current_sources()
 
 
-@pytest.mark.parametrize('role', ['library', 'registry', 'native'])
+def test_current_install_requires_session_in_manifest(production_identity):
+    _, _, path = production_identity
+    manifest = json.loads(path.read_text())
+    del manifest['artifacts']['session']
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(RuntimeError, match='session'):
+        provenance.require_current_sources()
+
+
+def test_frozen_pre_session_install_still_requires_exact_inventory(
+        production_identity, monkeypatch):
+    sources, _, path = production_identity
+    manifest = json.loads(path.read_text())
+    session = manifest['artifacts'].pop('session')
+    prefix = provenance.PREFIX
+    (prefix / session['package'] / session['path']).unlink()
+    path.write_text(json.dumps(manifest))
+    root = provenance.ROOT
+    inventory = provenance.hash_artifacts(prefix)
+    record = dict(source_sha256={}, build_sources=sources, artifact_sha256=inventory)
+    for name in ('provenance.json', 'provenance-end.json'):
+        (root / name).write_text(json.dumps(record))
+    (root / 'build-inputs.json').write_text('{}')
+    with tarfile.open(root / 'sources.tar.gz', 'w:gz'):
+        pass
+    monkeypatch.setattr(evaluation, 'verify_performance_hook', lambda *args: None)
+    args = (root, root, root, prefix, prefix, provenance.hash_artifacts)
+    assert evaluation.verify_frozen_cpu(*args)[1] == inventory
+    path.write_text('{}')
+    with pytest.raises(ValueError, match='frozen installation'):
+        evaluation.verify_frozen_cpu(*args)
+
+
+@pytest.mark.parametrize('role', ['library', 'registry', 'session', 'native'])
 def test_modified_installed_binary_rejects_matching_source_manifest(production_identity, role):
     _, _, path = production_identity
     artifact = json.loads(path.read_text())['artifacts'][role]

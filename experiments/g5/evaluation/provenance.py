@@ -19,13 +19,15 @@ def current_cpu_sources(root):
                 outer=runpy.run_path(str(outer))['source_identity'](root))
 
 
-def verify_cpu_install(prefix, sources):
-    """Bind the CPU library, type registry and native extension to both source manifests."""
+def verify_cpu_install(prefix, sources, *, frozen=False):
+    """Bind CPU binaries to their sources, allowing older manifests only after inventory checks."""
     backend = prefix / 'hermoslib/share/hermoslib/source-identity.json'
     manifest = json.loads((prefix / 'hermos_runtime/share/hermos_runtime/cpu-manifest.json').read_text())
     if json.loads(backend.read_text()) != sources['backend'] or manifest['sources'] != sources:
         raise ValueError('installed CPU source identity mismatch')
     roles = {'library': 'hermoslib', 'registry': 'rclpy_hermos', 'native': 'rclpy_hermos'}
+    if not frozen or 'session' in manifest['artifacts']:
+        roles['session'] = 'rclpy_hermos'
     for role, package in roles.items():
         entry = manifest['artifacts'][role]
         name = Path(entry['path'])
@@ -140,7 +142,7 @@ def verify_frozen_cpu(root, reference, build, install, prefix, inventory):
                 if (root / name).is_relative_to(install)}
     if not expected or inventory(install) != expected:
         raise ValueError('frozen installation differs from recorded artifacts')
-    verify_cpu_install(prefix, before['build_sources'])
+    verify_cpu_install(prefix, before['build_sources'], frozen=True)
     verify_performance_hook(prefix, build / 'heaphook/release')
     return before, expected, legacy_inputs
 
