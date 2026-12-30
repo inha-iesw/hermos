@@ -275,6 +275,233 @@ Neither a fixed message count nor a universal wall-clock period explains
 these observations. The three-message pattern at 1 Hz is specific to
 that setting.
 
+### GPU submission and completion
+
+On 2026-12-27 we repeated the 256 MiB, eight-reader, 2 Hz experiment
+with A and C11. We retained the two-block pool, full DDS payload with
+reused staging in A, default waits, packed fill and full packed sum on
+both sides, and serial teardown after all reports. Each repeat used
+eight warm-ups and 64 measured IDs. The second repeat reversed the
+transport order. The endpoint remains host observation of the **last**
+reader's GPU completion, measured from producer output preparation.
+
+The [reproduction commands](../../README.md#gpu-submission-and-completion-traces)
+use receiver 05 and fast build 02. The local runs used
+`RCLPY_HERMOS_DEVICE_BUNDLE=$PWD/build/hermos/device-p0-4122994-01`,
+a fresh verified bundle for the matching installation. The earlier
+`gpu-native-p0-ref-256m8-2hz-01` failed a build provenance check. The
+first trace smoke test stopped before measurement on a loader check.
+Neither supplied data. The corrected one-reader smoke test
+`gpu-native-p0-trace-smoke-02` delivered all 16 measured receipts.
+
+#### Uninstrumented references
+
+`gpu-native-p0-ref-256m8-2hz-02` delivered all 2,048 measured receipts
+and all warm-ups in order at 2.000 Hz. A and C11 p50 values were
+387.518 and 17.042 ms, with p99 of 403.229 and 39.789 ms. The median
+paired A/C11 ratios were 22.74× and 10.14×. C11 took at least 32 ms
+on 13 and 16 IDs in the two repeats. No ID was excluded from quantiles.
+
+After the diagnostics, `gpu-native-p0-ref-256m8-2hz-03` delivered
+another 2,048/2,048 measured receipts and all warm-ups in order.
+A and C11 p50 were 380.382 and 16.855 ms, with p99 of 397.727 and
+40.075 ms. Paired speedups were 22.57× and 9.925×. There were 16 and
+15 C11 IDs at or above 32 ms. The two uninstrumented stages bracket
+the profiler runs. Compare them separately, without pooling IDs or
+using timestamps from a profiled run in a speedup.
+
+#### Where the first completion moves
+
+`gpu-native-p0-trace-256m8-2hz-01` repeated these conditions with
+CUDA and NVTX tracing and delivered 2,048/2,048 measured receipts.
+The trace runner uses a registered peer group in the diagnostic
+namespace. All instrumented stages are excluded from speedups.
+For each ID, select the reader with the earliest host completion, even
+if another callback entered first. This reader also finished its GPU
+work first on all 256 measured IDs across both arms.
+
+The entries below are independent medians in ms across both repeats.
+Producer fill overlaps reader work. The launch-to-start interval includes
+any remaining producer dependency. Do not add columns or rows to reconstruct
+elapsed times. The split uses the earlier 32 ms last-completion threshold.
+
+| Interval | A, all 128 | C11, 100 below 32 ms | C11, 28 at least 32 ms |
+|---|---:|---:|---:|
+| Producer fill kernel | 1.287 | 1.735 | 3.519 |
+| Preparation to selected callback | 346.032 | 1.317 | 1.274 |
+| Reader range entry to first sum launch | 10.952 | 0.845 | 0.734 |
+| Host launch call | 0.029 | 0.073 | 0.068 |
+| Launch return to GPU start | 9.690 | 0.574 | 3.085 |
+| First sum kernel, start to end | 1.394 | 1.719 | 21.968 |
+| Final sum kernel | 0.003 | 0.004 | 0.009 |
+| Final kernel end to reader range exit | 0.010 | 0.011 | 0.013 |
+| Preparation to first host completion | 368.947 | 4.500 | 27.090 |
+| First to last host completion | 14.177 | 12.390 | 12.097 |
+| Preparation to last host completion | 386.104 | 16.838 | 38.718 |
+
+The C11 first sum started a median 0.170 and 0.398 ms after the later
+of launch return and producer fill end in the two groups. Its elapsed
+kernel interval increased by about 20.25 ms. In all 100 shorter IDs,
+only one reader had started `reduce_bytes` before the first such kernel
+ended, even though all eight launch calls had returned on 76 of them.
+In the longer group, all eight calls had returned on every ID. Eight
+kernels had started on 27 IDs and seven on the remaining ID. A had one
+started kernel on all 128 IDs. Each group describes a timing pattern.
+The recorded intervals include interruptions and cannot identify GPU
+residency, concurrent execution, or a driver scheduling quantum.
+
+Each trace case covered nine peers and 1,224 packed kernels including
+warm-up. For each repeat A recorded 72 full D2H copies and 576 full
+H2D copies. Both transports recorded 1,152 eight-byte D2H checks. These
+were the only CUDA memcpy records for C11. This inventory covers the
+captured CUDA activities. It does not cover arbitrary CPU memory traffic.
+
+#### Reader count and start spacing
+
+To vary the fanout, `gpu-native-p0-trace-256m124-2hz-02` ran C11 with
+one, two and four readers at 2 Hz, two repeats with the same sample
+counts. It delivered 896/896 measured receipts. These cases and the
+eight-reader trace above used no frequency observer. The table groups
+complete measured IDs by the number of readers whose first sum kernel
+started before the earliest such kernel ended. Start spacing pools the
+differences between adjacent GPU starts sorted within each ID. All
+times are medians in ms.
+
+| Readers | Started | IDs | Fill | First finisher's sum | Start spacing | End to end |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 128 | 3.705 | 3.354 | — | 8.798 |
+| 2 | 2 | 128 | 3.711 | 6.559 | 2.600 | 13.839 |
+| 4 | 1 | 60 | 1.624 | 1.678 | 1.815 | 9.656 |
+| 4 | 4 | 68 | 3.711 | 11.757 | 2.600 | 22.585 |
+| 8 | 1 | 100 | 1.735 | 1.719 | 1.806 | 16.838 |
+| 8 | 7 | 1 | 3.440 | 19.187 | 2.576 | 37.271 |
+| 8 | 8 | 27 | 3.526 | 21.985 | 2.588 | 38.749 |
+
+In the 2/2, 4/4 and 8/8 rows, the median time between the last
+reduction start and first reduction end was 3.960, 3.956 and
+3.898 ms. The start spread grew from 2.600 to 7.800 to 18.097 ms.
+The first completion moved along with the later starts. The trace
+does not identify which context occupied the GPU between timestamps.
+
+#### Frequency observations
+
+`gpu-native-p0-clock-256m48-2hz-02` repeated C11 at 2 Hz with the
+separate read-only observer. All 1,536 measured receipts and all warm-ups
+arrived in order. For each measured ID, take the last GPC reading that
+finished by fill preparation and record its age from read start. All
+256 prior samples began within 4.514 ms of preparation. The second GPC
+column uses the first read fully between preparation and the first host
+completion. Ranges span the observed frames in each group.
+
+| Readers | Started | IDs | Pre-fill GPC (MHz) | First in window (MHz) | IDs with window sample | End-to-end p50 (ms) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 1 | 36 | 522–1,197 | 522–1,197 | 36 | 9.642 |
+| 4 | 4 | 92 | 315–360 | 315–351 | 92 | 22.574 |
+| 8 | 1 | 94 | 540–1,215 | 540–1,215 | 86 | 16.904 |
+| 8 | 7 or 8 | 34 | 315–387 | 315–378 | 34 | 38.601 |
+
+All 34 eight-reader IDs with multiple starts took at least 32 ms.
+The other 94 were faster. The devfreq reading already differed
+before publication. Some readings changed during a single ID.
+These are observations under the default governor. They do not
+establish causation or a general frequency threshold. Sampling can
+perturb the timing, and the fraction of longer IDs varies by run.
+
+Earlier `gpu-native-p0-trace-256m124-2hz-01` and
+`gpu-native-p0-clock-256m48-2hz-01` overlapped a separate host test.
+They are preserved separately and excluded from both tables. In the
+earlier eight-reader clock run five IDs with multiple starts finished
+under 32 ms. The 32 ms split is descriptive even at the same payload.
+
+#### Frame-sized inputs at 30 Hz
+
+`gpu-native-p0-ref-4m-30hz-01` and `gpu-native-p0-ref-4k-30hz-01`
+used the same uninstrumented A and C11 workload above at 30 Hz, depth
+four, eight pool blocks, one or eight independent readers, 48 warm-ups
+and 300 measured frames per repeat. Each stage delivered 10,800/10,800
+measured receipts and all warm-ups in order. Each table value is the
+median of two run quantiles or of their paired A/C11 ratios.
+4K represents a flat 3,840 × 2,160 × 3 byte tensor without camera
+capture or image decoding.
+
+| Input | Readers | A p50 / p99 (ms) | C11 p50 / p99 (ms) | A/C11 p50 | A/C11 p99 |
+|---|---:|---:|---:|---:|---:|
+| 4 MiB | 1 | 8.958 / 9.607 | 1.506 / 1.804 | 5.95× | 5.34× |
+| 4 MiB | 8 | 17.882 / 18.567 | 4.785 / 5.141 | 3.74× | 3.61× |
+| 4K RGB | 1 | 25.432 / 27.554 | 1.828 / 2.084 | 13.92× | 13.22× |
+| 4K RGB | 8 | 45.159 / 50.033 | 5.518 / 5.780 | 8.18× | 8.66× |
+
+For each measured ID, compare latest reader completion minus publisher
+fill start to the configured period of 33,333,333 ns. At 4K and eight
+readers, A completed 0/600 frames within this period, while C11 completed
+600/600. A still published at 30 Hz and delivered every ID. In both repeats
+all 299 consecutive pairs of measured publications overlapped in A.
+Every other table row met this period for both arms on all 600 frames.
+This is an observed deadline count for a short run with a synthetic
+workload. The one-period threshold does not change the latency metric.
+
+At 4K and eight readers, the first callback arrived at 32.735 ms in A
+and 0.638 ms in C11 (median of run medians). In C11 the first-to-last
+completion spread alone was 3.591 ms against a 50× p50 budget of
+0.903 ms. Optimizing work before the first callback alone would still
+leave that measured spread if reader execution stayed the same.
+
+#### What separates readers at 30 Hz
+
+`gpu-native-p0-trace-4m8-30hz-01` and
+`gpu-native-p0-trace-4k8-30hz-01` repeated the eight-reader cases with
+CUDA and NVTX tracing, delivering 9,600/9,600 measured receipts per
+stage. For each measured ID, sort readers by GPU start of `reduce_bytes`.
+For each adjacent pair, measure from the previous reader's `finish` end
+through the next reader's `reduce_bytes` start. Across 600 IDs and
+4,200 pairs per row, every interval was nonnegative. Each reader's
+full reduction traversed the same buffer size in both arms.
+
+| Input | Arm | First-stage kernel (µs) | Start to next start (µs) | Finish to next start (µs) | Next launch returned and fill ended by prior finish | Sum of seven gaps per ID (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| 4 MiB | A | 55.5 | 460.6 | 396.1 | 3,745 / 4,200 | 5.812 |
+| 4 MiB | C11 | 55.7 | 463.0 | 398.1 | 4,195 / 4,200 | 2.786 |
+| 4K RGB | A | 254.7 | 594.5 | 324.7 | 4,160 / 4,200 | 2.948 |
+| 4K RGB | C11 | 112.9 | 521.2 | 399.1 | 4,197 / 4,200 | 2.793 |
+
+Kernel durations use the median across all 4,800 receipts, spacing and
+gaps use pooled pair medians, and the last column is the median of
+per-ID sums. A can have large gaps within an ID even when typical
+individual gaps are small. Other activity, including H2D copies in A,
+may run between two reader kernels. These intervals cannot be interpreted
+as GPU idle time or as an isolated context-switch cost.
+
+For C11 at 4 MiB and 4K, median launch-return spread across the eight
+processes was 0.260 and 0.317 ms per ID. GPU start spread was 3.240 and
+3.661 ms. The seven gaps accounted for a median 84% and 74% of the interval
+from the first reader's GPU start to the last reader's final kernel end.
+In 8,392 of 8,400 adjacent pairs the next launch had already returned and
+the producer kernel had ended. Python submission timing alone cannot
+explain these gaps. At 256 MiB the slower IDs showed overlapping kernel
+intervals, so this non-overlapping gap decomposition would not apply.
+
+#### Verification and local artifacts
+
+The four uninstrumented stages above delivered all 25,696 measured
+receipts. The matched 256 MiB trace, the repeated count and clock
+controls and both 30 Hz traces added 23,680/23,680 diagnostic receipts.
+All nine stages passed the warm-up, order, requested rate, provenance and
+cleanup checks. The two early controls with overlapping host work and
+the smoke test are outside these counts.
+
+* `gpu-native-p0-verify-03.log` records the passing
+  `G5_VERIFY_GPU_HOST=1 bash scripts/verify` run. The targeted fanout suite
+  passed 210 tests.
+* `gpu-native-p0-replay-02.log` covers 95 archived fanout and local
+  stages with 1,348 cases. Five earlier lossy stages reproduced their
+  original losses. Replaying them does not qualify them for speedups.
+* The local `gpu-native-p0-analysis-01/` directory contains
+  `references.csv` from `native.study`, the per-reader CSV exports from
+  `diagnostics.timeline` and a standalone `timeline.html` for 3,296
+  traced publications. The HTML uses the repeated count and clock
+  controls. The numeric exports can be regenerated with the commands
+  in the [run guide](../../README.md#gpu-submission-and-completion-traces).
+
 ## Pool pressure and sustained delivery
 
 All rate sweeps in this section use 4 MiB, fast build 02, the paired fill
