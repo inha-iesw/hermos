@@ -43,6 +43,10 @@ add_library(rclpy_hermos_session SHARED src/session/owner.cpp src/session/native
 target_compile_features(rclpy_hermos_session PRIVATE cxx_std_17)
 target_include_directories(rclpy_hermos_session PRIVATE src)
 target_link_libraries(rclpy_hermos_session PRIVATE hermoslib::hermos Threads::Threads)
+# Only the entry point is exported. Otherwise a different build of this library that was loaded
+# earlier would replace the internals of this one.
+set_target_properties(rclpy_hermos_session PROPERTIES
+  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 install(TARGETS rclpy_hermos_session LIBRARY DESTINATION lib)
 
 add_library(rclpy_hermos_core STATIC
@@ -187,6 +191,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_subscriber_queue test/subscriber/test_queue.cpp TIMEOUT 60)
   target_include_directories(test_subscriber_queue PRIVATE src)
   target_link_libraries(test_subscriber_queue rclpy_hermos_core)
+  target_link_options(test_subscriber_queue PRIVATE "LINKER:--wrap=pthread_mutex_unlock")
   ament_add_pytest_test(test_subscriber_system test/subscriber/test_system.py
     ENV "RCLPY_HERMOS_SUBSCRIBER=$<TARGET_FILE:rclpy_hermos_shared_buffer_subscriber>"
     APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/test"
@@ -229,7 +234,11 @@ if(BUILD_TESTING)
   target_link_libraries(test_session_owner Threads::Threads)
   ament_add_gtest(test_session_native_owner test/session/test_native_owner.cpp TIMEOUT 60)
   target_include_directories(test_session_native_owner PRIVATE src)
-  target_link_libraries(test_session_native_owner rclpy_hermos_session hermoslib::hermos)
+  target_link_libraries(test_session_native_owner
+    rclpy_hermos_session hermoslib::hermos ${CMAKE_DL_LIBS})
+  ament_add_gtest(test_session_runtime_stop test/session/test_runtime_stop.cpp TIMEOUT 60)
+  target_include_directories(test_session_runtime_stop PRIVATE src)
+  target_link_libraries(test_session_runtime_stop rclpy_hermos_native ${CMAKE_DL_LIBS})
   add_executable(rclpy_hermos_session_process test/session/native_process.cpp)
   target_include_directories(rclpy_hermos_session_process PRIVATE src)
   target_link_libraries(rclpy_hermos_session_process PRIVATE rclpy_hermos_native)

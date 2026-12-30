@@ -34,6 +34,7 @@ class Node:
 
     def __init__(self, active=True):
         self.guards = []
+        self.executor = None
         self.context = SimpleNamespace(ok=lambda: active)
 
     def get_name(self):
@@ -42,6 +43,8 @@ class Node:
     def create_guard_condition(self, callback, callback_group):
         assert callback_group is not None
         guard = Guard(callback)
+        guard.callback_group = callback_group
+        callback_group.add_entity(guard)
         self.guards.append(guard)
         return guard
 

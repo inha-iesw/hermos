@@ -14,6 +14,7 @@
 
 #include "queue.hpp"
 
+#include <chrono>
 #include <stdexcept>
 #include <utility>
 
@@ -58,9 +59,9 @@ bool SubscriberQueue::push(ReceivedBuffer buffer)
     if (typed) {++stats.dropped_bytes_full;} else {++stats.dropped_outstanding;}
     return false;
   }
-  // Allocate the queue slot before reserving bytes, so allocation failure changes no budget.
-  queue_.push_back(owner);
-  owner->reserved_ = true;
+  // Transfer the only reference before unlocking: a consumer may finish before push returns.
+  queue_.push_back(std::move(owner));
+  queue_.back()->reserved_ = true;
   ++stats.queued_leases;
   ++stats.outstanding_leases;
   budget_->retained_bytes += size;
@@ -69,8 +70,7 @@ bool SubscriberQueue::push(ReceivedBuffer buffer)
   }
   if (!armed_) {
     armed_ = true;
-    ++generation_;
-    wake_.notify_one();
+    notify_locked();
   }
   return true;
 }
@@ -82,6 +82,7 @@ std::shared_ptr<LeaseState> SubscriberQueue::take(std::shared_ptr<void> keepaliv
   if (stats.queued_leases == 0) {return nullptr;}
   // Allocate before popping so allocation failure leaves the queued owner intact.
   auto lease = std::make_shared<LeaseState>(queue_.front());
+  guard_pending_ = false;  // One take acknowledges the entire dispatch batch.
   queue_.front()->keepalive_ = std::move(keepalive);
   queue_.pop_front();
   --stats.queued_leases;
@@ -89,13 +90,29 @@ std::shared_ptr<LeaseState> SubscriberQueue::take(std::shared_ptr<void> keepaliv
   return lease;
 }
 
+void SubscriberQueue::notify_locked() noexcept
+{
+  // Typed subscriptions already recover missed triggers in their rclpy Waitable.
+  guard_pending_ = !queue_.front()->buffer().descriptor;
+  ++generation_;
+  wake_.notify_one();
+}
+
 std::uint64_t SubscriberQueue::wait_for_wake(const std::uint64_t generation)
 {
   std::unique_lock<std::mutex> lock(budget_->mutex);
-  wake_.wait(
-    lock, [&]() {
+  const auto ready = [&]() {
       return notifications_stopped_ || failure_ || generation_ != generation;
-    });
+    };
+  // A guard trigger can be lost while the executor rebuilds its wait set. Retry only
+  // while this batch has not started. Idle queues and active callbacks never poll.
+  while (!ready()) {
+    if (!guard_pending_) {
+      wake_.wait(lock, ready);
+    } else if (!wake_.wait_for(lock, std::chrono::milliseconds(100), ready) && guard_pending_) {
+      return generation_;
+    }
+  }
   if (notifications_stopped_) {return 0;}
   if (failure_) {std::rethrow_exception(failure_);}
   return generation_;
@@ -106,8 +123,7 @@ void SubscriberQueue::finish_dispatch() noexcept
   std::lock_guard<std::mutex> lock(budget_->mutex);
   armed_ = budget_->stats.queued_leases != 0;
   if (armed_ && accepting_) {
-    ++generation_;
-    wake_.notify_one();
+    notify_locked();
   }
 }
 
@@ -140,6 +156,7 @@ void SubscriberQueue::clear() noexcept
     {
       std::lock_guard<std::mutex> lock(budget_->mutex);
       if (budget_->stats.queued_leases == 0) {return;}
+      guard_pending_ = false;
       released = std::move(queue_.front());
       queue_.pop_front();
       --budget_->stats.queued_leases;

@@ -2,6 +2,7 @@
 #include "publisher/observation.hpp"
 
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -60,7 +61,8 @@ struct Completion
 class PublisherWorker::Impl
 {
 public:
-  Impl() : worker_([this]() {run();}) {}
+  explicit Impl(std::function<void()> admit)
+  : admit_(std::move(admit)), worker_([this]() {run();}) {}
 
   ~Impl()
   {
@@ -109,6 +111,9 @@ public:
     std::lock_guard<std::mutex> api_lock(api_mutex_);
     std::unique_lock<std::mutex> state_lock(state_mutex_);
     if (stopped_) return borrow_error(PublisherWorkerError::kStopped);
+    if (auto failure = refusal()) {
+      return {PublisherWorkerError::kOperationFailed, {nullptr, nullptr, 0U, 0U}, failure};
+    }
     if (active_) return borrow_error(PublisherWorkerError::kBusy);
     CommandSlot slot{Command::kBorrow, publisher_id, size, 0U, nullptr};
     const auto completion = submit(state_lock, std::move(slot));
@@ -123,6 +128,9 @@ public:
     std::lock_guard<std::mutex> api_lock(api_mutex_);
     std::unique_lock<std::mutex> state_lock(state_mutex_);
     if (stopped_) return {PublisherWorkerError::kStopped, nullptr, 0U, nullptr};
+    if (auto failure = refusal()) {
+      return {PublisherWorkerError::kOperationFailed, nullptr, 0U, failure};
+    }
     if (active_) return {PublisherWorkerError::kBusy, nullptr, 0U, nullptr};
     CommandSlot slot{Command::kBorrowRoot, publisher_id, 0U, 0U, nullptr};
     const auto completion = submit(state_lock, std::move(slot));
@@ -134,6 +142,7 @@ public:
     std::lock_guard<std::mutex> api_lock(api_mutex_);
     std::unique_lock<std::mutex> state_lock(state_mutex_);
     if (stopped_) return error_result(PublisherWorkerError::kStopped);
+    if (auto failure = refusal()) return {PublisherWorkerError::kOperationFailed, failure};
     if (active_) return error_result(PublisherWorkerError::kBusy);
     if (!fill) return error_result(PublisherWorkerError::kOperationFailed);
     CommandSlot slot{Command::kPublishRoot, publisher_id, 0U, 0U, nullptr,
@@ -206,6 +215,18 @@ private:
   {return {error, {nullptr, nullptr, 0U, 0U}, nullptr};}
   static PublisherWorkerResult command_result(const Completion & result)
   {return {result.error, result.failure};}
+
+  // Requires state_mutex_. A loan gives the slot back under the same lock, so a slot found free
+  // after this check was already free when the check ran.
+  std::exception_ptr refusal() const noexcept
+  {
+    try {
+      if (admit_) {admit_();}
+      return nullptr;
+    } catch (...) {
+      return std::current_exception();
+    }
+  }
 
   Completion submit(std::unique_lock<std::mutex> & state_lock, CommandSlot slot)
   {
@@ -403,6 +424,7 @@ private:
     }
   }
 
+  const std::function<void()> admit_;
   std::mutex api_mutex_;
   std::mutex state_mutex_;
   std::condition_variable command_cv_;
@@ -419,7 +441,8 @@ private:
   std::map<std::uintptr_t, std::unique_ptr<PublisherBackend>> publishers_;
   std::thread worker_;
 };
-PublisherWorker::PublisherWorker() : impl_(std::make_unique<Impl>()) {}
+PublisherWorker::PublisherWorker(std::function<void()> admit)
+: impl_(std::make_unique<Impl>(std::move(admit))) {}
 PublisherWorker::~PublisherWorker() = default;
 
 PublisherWorkerResult PublisherWorker::add_publisher(

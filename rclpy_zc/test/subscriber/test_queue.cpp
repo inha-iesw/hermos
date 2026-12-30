@@ -13,14 +13,17 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
+#include <pthread.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "subscriber/queue.hpp"
@@ -30,6 +33,37 @@ namespace
 {
 using rclpy_hermos::SubscriberQueue;
 const std::uint8_t payload[]{1, 2, 3, 4, 5, 6, 7};
+
+// Run a consumer right after push unlocks, before the producer destroys its locals.
+thread_local std::function<void()> after_unlock;
+extern "C" int __real_pthread_mutex_unlock(pthread_mutex_t * mutex);
+extern "C" int __wrap_pthread_mutex_unlock(pthread_mutex_t * mutex)
+{
+  const int result = __real_pthread_mutex_unlock(mutex);
+  if (after_unlock) {std::exchange(after_unlock, {})();}
+  return result;
+}
+
+TEST(SubscriberQueue, ConsumerCanReturnLastReferenceBeforePushReturns)
+{
+  SubscriberQueue queue(1, 7);
+  auto storage = std::make_shared<int>(0);
+  std::weak_ptr<int> retained = storage;
+  auto type = std::make_shared<rclpy_hermos::types::TypeDescriptor>();
+  bool consumed = false;
+  after_unlock = [&]() {
+      auto lease = queue.take();
+      ASSERT_NE(lease, nullptr);
+      lease->release();
+      EXPECT_TRUE(retained.expired());
+      EXPECT_EQ(queue.stats().outstanding_accounted_bytes, 0U);
+      consumed = true;
+    };
+  const bool accepted = queue.push({1, nullptr, 7, std::move(storage), payload, type});
+  after_unlock = {};
+  EXPECT_TRUE(accepted);
+  EXPECT_TRUE(consumed);
+}
 
 TEST(SubscriberQueue, LargeCountLimitDoesNotPreallocateUnusedSlots)
 {
@@ -93,6 +127,27 @@ TEST(SubscriberQueue, StopWakesAnIdleWaiterWithoutADataNotification)
   queue.stop_admission();
   ASSERT_EQ(waiter.wait_for(std::chrono::seconds(2)), std::future_status::ready);
   EXPECT_EQ(waiter.get(), 0U);
+}
+
+TEST(SubscriberQueue, NoGuardRetryWhileDrainingOrWaitingForATypedTake)
+{
+  for (bool typed : {false, true}) {
+    SubscriberQueue queue(2, 14);
+    auto storage = std::make_shared<int>(0);
+    if (typed) {
+      auto type = std::make_shared<rclpy_hermos::types::TypeDescriptor>();
+      ASSERT_TRUE(queue.push({1, nullptr, 7, storage, payload, type}));
+    } else {
+      ASSERT_TRUE(queue.push({1, payload, 7, storage}));
+      ASSERT_TRUE(queue.push({2, payload, 7, storage}));
+    }
+    const auto generation = queue.wait_for_wake(0);
+    if (!typed) {queue.take()->release();}  // The first callback is still running.
+    auto waiter = std::async(std::launch::async, [&]() {return queue.wait_for_wake(generation);});
+    EXPECT_EQ(waiter.wait_for(std::chrono::milliseconds(250)), std::future_status::timeout);
+    queue.stop_admission();
+    EXPECT_EQ(waiter.get(), 0U);
+  }
 }
 
 TEST(SubscriberQueue, NativeFailureWakesWaiterAndExplicitCloseRemainsPossible)

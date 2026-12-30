@@ -26,6 +26,16 @@ def test_session_library_needs_neither_python_nor_cuda():
         name in line for name in ('python', 'cuda', 'torch', 'rmw'))]
 
 
+def test_session_library_exports_only_its_versioned_entry_point():
+    """Any other name could be bound to a different build of the library loaded earlier."""
+    output = subprocess.check_output(
+        ['readelf', '--dyn-syms', '--wide', os.environ['RCLPY_HERMOS_SESSION_LIBRARY']],
+        text=True)
+    symbols = [line.split() for line in output.splitlines() if 'rclpy_hermos' in line]
+    assert [fields[7] for fields in symbols if fields[6] != 'UND'] == [
+        '_ZN12rclpy_hermos7session2v214acquire_nativeEj']
+
+
 @pytest.fixture(scope='module')
 def system_config():
     if not system_tld_requested():
@@ -73,8 +83,9 @@ def environment(system_config):
 
 
 @pytest.fixture
-def users(environment, topic):
-    probe = Probe([os.environ['RCLPY_HERMOS_SESSION_PROCESS'], topic], environment)
+def users(environment, topic, tmp_path):
+    probe = Probe([os.environ['RCLPY_HERMOS_SESSION_PROCESS'], topic],
+                  dict(environment, HERMOS_TMPFS_DIR=str(tmp_path)))
     try:
         ready = probe.wait_event('READY')
         # Preloading the heaphook opened the device. It must not have started a session.
@@ -147,6 +158,27 @@ def test_incompatible_requests_are_refused(users, subscriber):
     users.run('close-a', active=False)
 
 
+def test_registered_domain_outlives_the_environment(
+        users, subscriber, environment, topic, tmp_path):
+    users.run('move-domain', active=False)  # After registration, before the first session.
+    users.refused('other-domain', 'ROS domain', active=False)
+    users.refused('open-a', 'ROS domain', active=False)  # The adapter asks for the new domain.
+    users.run('open-b', active=True)
+    users.refused('open-a', 'ROS domain', active=True)
+    deliver(users, subscriber, 'b', 41)
+    # The discovery agent must attribute this endpoint to the same domain as the kernel.
+    pid = users.probe.process.pid
+    registry, = tmp_path.glob(f'hermos_type_registry_*/*/{pid}.txt')
+    rows = [line.split('\t') for line in registry.read_text().splitlines()]
+    assert [row[4] for row in rows if row[0] == topic and row[2] == 'pub'] == [
+        environment['ROS_DOMAIN_ID']]
+    users.run('close-b', active=False)
+    users.refused('other-domain', 'ROS domain', active=False)
+    users.run('open-b', active=True)
+    deliver(users, subscriber, 'b', 42)
+    users.run('close-b', active=False)
+
+
 def test_external_session_is_left_alone(users):
     users.run('external-init', active=True)
     users.refused('open-a', 'outside', active=True)
@@ -165,6 +197,23 @@ def test_signalled_session_admits_no_new_user(users):
     users.run('close-b', active=False)
 
 
+def test_signalled_session_takes_back_loans_but_lends_no_more(users):
+    users.run('open-a', active=True)
+    users.run('open-b', active=True)
+    users.run('loan-a', active=True)
+    users.interrupt()
+    for new_loan in ('loan-a', 'publish-a 16 1', 'publish-b 16 1'):
+        users.refused(new_loan, 'stopped', active=False, handler=True)
+    users.run('drop-loan', active=False, handler=True)
+    users.refused('loan-a', 'stopped', active=False, handler=True)
+    users.run('close-a', active=False, handler=True)
+    users.run('close-b', active=False)
+    users.run('open-a', active=True)
+    users.run('loan-a', active=True)
+    users.run('drop-loan', active=True)
+    users.run('close-a', active=False)
+
+
 def test_signalled_external_session_is_left_alone(users):
     users.run('external-init', active=True)
     users.interrupt()
@@ -177,11 +226,20 @@ def test_signalled_external_session_is_left_alone(users):
 
 def test_repeated_lifetimes_leave_nothing_behind(users):
     maps = Path(f'/proc/{users.probe.process.pid}/maps')
-    users.run('cycle 2', active=False)
-    before = users.run('state', active=False)
-    users.run('cycle 100', active=False)
-    after = users.run('state', active=False)
-    assert (after['threads'], after['fds']) == (before['threads'], before['fds'])
+    initial = users.run('state', active=False)
+
+    def closed_fds(cycles):
+        state = users.run(f'cycle {cycles}', active=False)
+        # A joined thread can still appear in /proc/self/task during kernel exit.
+        deadline = time.monotonic() + 1
+        while state['threads'] != initial['threads']:
+            assert time.monotonic() < deadline, (initial, state)
+            time.sleep(0.001)
+            state = users.run('state', active=False)
+        return state['fds']
+
+    before = closed_fds(2)
+    assert closed_fds(100) == before
     loaded = {Path(line.split()[-1]).name for line in maps.read_text().splitlines() if '/' in line}
     assert 'librclpy_hermos_session.so' in loaded
     assert not [name for name in loaded if any(

@@ -145,7 +145,12 @@ class Session:
         deadline = time.monotonic() + 10
         while (len(self.received) < expected or (self.response is not None and (
                 not self.response.done() or not self.timer_count))):
-            assert time.monotonic() < deadline, "executor delivery timed out"
+            if time.monotonic() >= deadline:
+                self.stats("TIMEOUT")
+                pending = self.response is not None and not self.response.done()
+                raise AssertionError(
+                    f"executor delivery timed out, expected={expected} "
+                    f"callbacks={len(self.received)} service_pending={pending}")
             self.executor.spin_once(timeout_sec=0.05)
         if self.response is not None:
             assert self.response.result() is not None

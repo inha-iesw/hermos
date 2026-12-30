@@ -5,23 +5,35 @@
 
 namespace rclpy_hermos::session
 {
-struct Owner::Token
+struct Owner::Token final : Session
 {
   explicit Token(Owner & value) : owner(value) {}
   ~Token()
   {
-    if (!opened) {return;}
+    if (lifetime == 0) {return;}
     // open_ stays set until close() returns. acquire() therefore waits without the lock
     // being held across a backend that joins its own threads.
-    owner.backend_.close();
+    owner.backend_.close(lifetime);
     // Notify under the lock: a waiter may destroy the owner as soon as it can proceed.
     std::lock_guard<std::mutex> lock(owner.mutex_);
     owner.open_ = false;
     owner.closed_.notify_all();
   }
 
+  void require_running() const override
+  {
+    // Read the state first. IDs are never reused, so if the ID is still ours, the state was too.
+    const auto state = owner.backend_.state();
+    if (owner.backend_.lifetime() != lifetime) {
+      throw std::runtime_error("the shared Hermos session was shut down outside its users");
+    }
+    if (state != State::kRunning) {
+      throw std::runtime_error("the shared Hermos session was stopped, for example by a signal");
+    }
+  }
+
   Owner & owner;
-  bool opened{false};
+  std::uint64_t lifetime{0};  // 0 until opened.
 };
 
 Reference Owner::acquire(const std::uint32_t domain_id)
@@ -35,14 +47,12 @@ Reference Owner::acquire(const std::uint32_t domain_id)
   // Allocate first: a failure after open() would have to close under the lock.
   auto token = std::make_shared<Token>(*this);
   // Declared before the lock: this may become the last reference, whose release takes the lock.
-  Reference live;
+  std::shared_ptr<const Token> live;
   std::unique_lock<std::mutex> lock(mutex_);
   while (open_) {
     live = session_.lock();
     if (live) {
-      if (backend_.state() != State::kRunning) {
-        throw std::runtime_error("the shared Hermos session was stopped, for example by a signal");
-      }
+      live->require_running();
       return live;
     }
     closed_.wait(lock);
@@ -51,10 +61,14 @@ Reference Owner::acquire(const std::uint32_t domain_id)
   if (backend_.state() != State::kClosed) {
     throw std::runtime_error("Hermos was initialized outside the shared session");
   }
-  backend_.open();
-  token->opened = true;
+  token->lifetime = backend_.open();
+  if (token->lifetime == 0) {
+    throw std::runtime_error("Hermos was initialized outside the shared session");
+  }
   open_ = true;
   session_ = token;
+  // It may already have been stopped. The lock is then released before the token, which cleans up.
+  token->require_running();
   return token;
 }
 }  // namespace rclpy_hermos::session

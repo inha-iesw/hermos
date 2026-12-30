@@ -1,12 +1,16 @@
 """Synchronous rclpy dispatch and explicit subscriber resource lifetime."""
 
 import inspect
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 
 from .._native import ResourceBusy
 from .shutdown import discard_notifier, start_notifier
+
+
+# Yield to timers and services while catching up after a missed guard trigger.
+_RECOVERY_BATCH_SIZE = 16
 
 
 def _close_all(subscriptions, prepare, destroy):
@@ -23,6 +27,35 @@ def _close_all(subscriptions, prepare, destroy):
     destroy()
     for subscription in subscriptions:
         subscription._finish_close()
+
+
+class _GuardGroup(MutuallyExclusiveCallbackGroup):
+    """Distinguish a missed trigger from an executor that has not started spinning."""
+
+    def __init__(self):
+        super().__init__()
+        self._checking = 0
+        self._checked = Event()
+
+    def can_execute(self, entity):
+        eligible = super().can_execute(entity)
+        if eligible and not self._checked.is_set():
+            self._checked.set()
+        return eligible
+
+    def retry(self, generation, executor):
+        if executor is None:
+            return False
+        if self._checking != generation:
+            # Ask the executor to inspect its wait set before repeating a guard trigger.
+            self._checked.clear()
+            self._checking = generation
+            executor.wake()
+            return False
+        if not self._checked.is_set():
+            return False
+        self._checking = 0
+        return True
 
 
 class Subscription:
@@ -47,12 +80,13 @@ class Subscription:
         self._closing = False
         self._closed = False
         self._dispatching = 0
+        self._recovery_remaining = 0
         self._notifier_error = None
         self._guard = None
         self._notifier = Thread(target=self._notify, name="hermos-notifier", daemon=False)
         try:
             self._guard = self._node.create_guard_condition(
-                self._dispatch, callback_group=MutuallyExclusiveCallbackGroup()
+                self._dispatch, callback_group=_GuardGroup()
             )
             start_notifier(self)
         except BaseException:
@@ -84,12 +118,22 @@ class Subscription:
         generation = 0
         try:
             while True:
+                previous = generation
                 generation = self._handle.wait_for_wake(generation)
                 if generation == 0:
                     return
                 with self._state_lock:
                     if self._closing:
                         return
+                    if generation == previous:
+                        # Only a raw guard can repeat a generation. Its first take may
+                        # have won the race to the GIL after the native timeout.
+                        queued = self._handle.stats.queued_leases
+                        if self._dispatching or not queued:
+                            continue
+                        if not self._guard.callback_group.retry(generation, self._node.executor):
+                            continue
+                        self._recovery_remaining = queued
                     self._guard.trigger()
         except BaseException as error:
             with self._state_lock:
@@ -115,7 +159,11 @@ class Subscription:
             if failure is not None:
                 raise failure
             # Arrivals during this batch are re-notified by finish_dispatch().
-            for _ in range(self._handle.stats.queued_leases):
+            count = self._handle.stats.queued_leases
+            if self._recovery_remaining:
+                count = min(count, self._recovery_remaining, _RECOVERY_BATCH_SIZE)
+                self._recovery_remaining -= count
+            for _ in range(count):
                 with self._state_lock:
                     if self._closing:
                         break
@@ -131,6 +179,7 @@ class Subscription:
                 # Successful callbacks may retain the Lease; do not invalidate their owner.
                 lease = None
         except BaseException:
+            self._recovery_remaining = 0
             if lease is not None:
                 lease.release()
             self._handle.clear_pending()

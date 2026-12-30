@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 
@@ -140,8 +141,15 @@ public:
 class PublisherWorker
 {
 public:
-  /** @brief Start the native worker thread. */
-  PublisherWorker();
+  /**
+   * @brief Start the native worker thread.
+   *
+   * @param[in] admit Optional check that throws when no new loan may start. borrow(),
+   * borrow_root() and publish_root() call it in the same step that takes the loan slot, and
+   * return its exception as the failure. Loans already handed out are not checked. It must not
+   * call this worker.
+   */
+  explicit PublisherWorker(std::function<void()> admit = {});
 
   /** @brief Cancel any abandoned loan and stop the worker as a final safety net. */
   ~PublisherWorker();

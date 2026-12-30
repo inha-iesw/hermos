@@ -54,6 +54,8 @@ public:
     node = std::make_shared<hermos::Node>(node_name, options);
   }
 
+  void require_running() const {session_->require_running();}
+
 private:
   // Destroyed in reverse: the node, then the shared session, then the adapter's claim.
   SessionClaim claim_;
@@ -188,9 +190,11 @@ std::shared_ptr<RuntimeCore> RuntimeCore::create(const std::string & node_name)
 {
   if (node_name.empty()) throw std::invalid_argument("node_name must not be empty");
   auto session = std::make_shared<NativeSession>(node_name);
-  // LoanState retains this control block, so its deleter keeps the native session alive.
+  // LoanState retains this control block, so its deleter keeps the native session alive. That
+  // also covers the raw pointer in the check.
   auto worker = std::shared_ptr<PublisherWorker>(
-    new PublisherWorker(), [session](PublisherWorker * value) {delete value;});
+    new PublisherWorker([native = session.get()]() {native->require_running();}),
+    [session](PublisherWorker * value) {delete value;});
   auto runtime = std::shared_ptr<RuntimeCore>(
     new RuntimeCore(std::make_unique<Impl>(session, std::move(worker))));
   return runtime;

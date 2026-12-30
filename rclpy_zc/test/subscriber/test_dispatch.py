@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, RLock, Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,9 +26,9 @@ class Runtime:
 def endpoint():
     owned = []
 
-    def create(callback):
+    def create(callback, *, count=8):
         runtime = Runtime()
-        handle = _native._TestSubscription(8, 64)
+        handle = _native._TestSubscription(count, 64)
         subscription = Subscription(handle, callback, runtime_owner=runtime)
         runtime._subscriptions.add(subscription)
         owned.append((subscription, runtime._rclpy_node.guards[0]))
@@ -57,6 +58,80 @@ def test_one_notification_drains_all_messages_then_rearms(endpoint):
     subscription.close()
     guard.callback()  # A previously scheduled rclpy task may survive guard removal.
     assert seen == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("rearmed", [False, True])
+def test_lost_guard_trigger_recovers_without_another_publish(endpoint, rearmed):
+    seen = []
+
+    def callback(lease):
+        seen.append(lease.sequence)
+        if lease.sequence == 1:
+            assert handle.push(2, b"abc")
+
+    subscription, handle, guard = endpoint(callback)
+    checked = Event()
+
+    def wake():
+        if guard.callback_group.can_execute(guard):
+            checked.set()
+
+    subscription._node.executor = SimpleNamespace(wake=wake)
+    if rearmed:
+        assert handle.push(1, b"abc")
+        guard.wait(1)
+        guard.callback()  # The second arrival is deferred until finish_dispatch().
+    else:
+        assert handle.push(2, b"abc")
+
+    # The executor misses one trigger. No more data arrives to wake it.
+    missed = 2 if rearmed else 1
+    guard.wait(missed)
+    guard.wait(missed + 1)
+    assert checked.is_set()
+    assert handle.stats.queued_leases == 1
+    guard.callback()
+    guard.callback()  # A late, coalesced trigger must not redeliver anything.
+    assert seen == ([1, 2] if rearmed else [2])
+    assert handle.release_count == len(seen)
+    assert handle.stats.outstanding_leases == 0
+
+
+def test_recovered_backlog_yields_then_normal_coalescing_resumes(endpoint):
+    seen = []
+    subscription, handle, guard = endpoint(lambda lease: seen.append(lease.sequence), count=48)
+    subscription._node.executor = SimpleNamespace(
+        wake=lambda: guard.callback_group.can_execute(guard))
+    for sequence in range(48):
+        assert handle.push(sequence, b"x")
+    guard.wait(2)  # Ignore the original trigger and dispatch only its retry.
+    for batch in range(3):
+        guard.wait(2 + batch)
+        guard.callback()
+        assert seen == list(range(16 * (batch + 1)))
+    for sequence in range(48, 96):
+        assert handle.push(sequence, b"x")
+    guard.wait(5)
+    guard.callback()
+    assert seen == list(range(96))
+    assert handle.release_count == 96
+
+
+def test_unspun_guard_keeps_a_single_trigger(endpoint):
+    seen = []
+    subscription, handle, guard = endpoint(lambda lease: seen.append(lease.sequence))
+    wake_requested = Event()
+    subscription._node.executor = SimpleNamespace(wake=wake_requested.set)
+    assert handle.push(7, b"abc")
+    guard.wait(1)
+    # The executor exists but has not started checking its wait set.
+    assert wake_requested.wait(2)
+    with guard.condition:
+        assert not guard.condition.wait_for(lambda: guard.triggers > 1, timeout=0.25)
+    assert guard.callback_group.can_execute(guard)
+    guard.callback()
+    assert seen == [7]
+    assert handle.release_count == 1
 
 
 def test_callback_exception_releases_traceback_lease_and_pending_queue(endpoint):

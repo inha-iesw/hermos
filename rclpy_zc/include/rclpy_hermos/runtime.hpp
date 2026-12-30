@@ -181,7 +181,8 @@ public:
    * @param[in] size Requested bytes, including zero.
    * @return Shared Loan state retaining worker, node, and Hermos session resources.
    * @throws std::invalid_argument when `size` exceeds the configured positive limit.
-   * @throws std::runtime_error when closed, busy, or the worker has no stored native exception.
+   * @throws std::runtime_error when closed, busy, the shared Hermos session has stopped, or the
+   * worker has no stored native exception.
    * @throws Any exception reported by native borrow or Loan-state allocation.
    */
   std::shared_ptr<LoanState> borrow(std::size_t size);
@@ -190,7 +191,8 @@ public:
    * @brief Borrow one default-constructed generated root on the native worker.
    * @return Root owner retaining the worker/session through all field and buffer aliases.
    * @throws std::logic_error when this is a legacy SharedBuffer publisher.
-   * @throws std::runtime_error when the endpoint is closing or another loan is active.
+   * @throws std::runtime_error when the endpoint is closing, another loan is active or the
+   * shared Hermos session has stopped.
    * @throws Any exception from native borrow or root accounting; the loan is rolled back.
    */
   std::shared_ptr<types::RootOwner> borrow_message();
@@ -205,7 +207,8 @@ public:
   /**
    * @brief Publish caller-prepared metadata in one worker command without exposing a loan.
    * @param[in] plan Python-free metadata prepared for this endpoint's installed schema.
-   * @throws std::runtime_error when closed, busy or native publication fails.
+   * @throws std::runtime_error when closed, busy, the shared Hermos session has stopped or
+   * native publication fails.
    * @throws Any validation or allocation error; unfinished metadata is cancelled on the worker.
    */
   void publish_fields(const types::PublishPlan & plan);

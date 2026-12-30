@@ -27,7 +27,7 @@ constexpr std::uint32_t kDomain = 7;
 class CountingBackend final : public Backend
 {
 public:
-  void open() override
+  std::uint64_t open() override
   {
     ++attempts;
     if (overlapping.exchange(true)) {++overlaps;}
@@ -36,16 +36,25 @@ public:
       overlapping = false;
       throw std::runtime_error("injected open failure");
     }
+    if (before_start) {before_start();}
+    if (held) {
+      overlapping = false;
+      return 0;
+    }
     ++opens;
-    running = held = true;
+    start();
+    const auto id = current.load();
+    if (after_start) {after_start();}
+    return id;
   }
-  void close() noexcept override
+  void close(const std::uint64_t lifetime) noexcept override
   {
     // Take the gate before signalling, so only the first close waits on it.
     if (const auto gate = std::exchange(before_close, {}); gate.valid()) {
       closing.set_value();
       gate.wait();
     }
+    if (this->lifetime() != lifetime) {return;}
     ++closes;
     running = held = false;
     overlapping = false;
@@ -55,11 +64,23 @@ public:
     if (on_state) {on_state();}
     return running ? State::kRunning : held ? State::kStopped : State::kClosed;
   }
+  std::uint64_t lifetime() const noexcept override {return held ? current.load() : 0;}
   std::uint32_t domain_id() const override {return kDomain;}
+  void start()
+  {
+    ++current;
+    running = held = true;
+  }
+  void stop_outside()
+  {
+    running = held = false;
+    overlapping = false;
+  }
 
   std::atomic_int attempts{0}, opens{0}, closes{0}, overlaps{0};
+  std::atomic<std::uint64_t> current{0};
   std::atomic_bool running{false}, held{false}, overlapping{false};
-  std::function<void()> on_state;
+  std::function<void()> on_state, before_start, after_start;
   bool fail_next{false};
   std::promise<void> closing;
   std::shared_future<void> before_close;
@@ -69,6 +90,27 @@ std::string failure(Owner & owner, const std::uint32_t domain = kDomain)
 {
   try {
     (void)owner.acquire(domain);
+  } catch (const std::runtime_error & error) {
+    return error.what();
+  }
+  return "";
+}
+
+// Fail instead of hanging when nobody ever ends the lifetime that acquire() waits for.
+Reference acquire_without_waiting(Owner & owner)
+{
+  auto acquired = std::async(std::launch::async, [&]() {return owner.acquire(kDomain);});
+  if (acquired.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+    std::cerr << "acquire() waits for a lifetime that already ended" << std::endl;
+    std::abort();  // The stuck thread cannot be joined.
+  }
+  return acquired.get();
+}
+
+std::string refusal(const Reference & session)
+{
+  try {
+    session->require_running();
   } catch (const std::runtime_error & error) {
     return error.what();
   }
@@ -155,6 +197,89 @@ TEST_F(SessionOwner, StoppedExternalSessionIsRejectedUntilItsOwnerReleasesIt)
   backend.held = false;
   auto a = owner.acquire(kDomain);
   EXPECT_EQ(1, backend.opens);
+}
+
+TEST_F(SessionOwner, ReplacedLifetimeTakesNoNewUserAndIsNeverClosed)
+{
+  auto a = owner.acquire(kDomain);
+  backend.running = backend.held = false;  // Someone else shuts the state down.
+  EXPECT_NE(std::string::npos, failure(owner).find("shut down outside"));
+  backend.start();  // They start their own lifetime while a is still held.
+  EXPECT_NE(std::string::npos, failure(owner).find("shut down outside"));
+  a.reset();
+  EXPECT_TRUE(backend.running);
+  EXPECT_EQ(0, backend.closes);
+  EXPECT_NE(std::string::npos, failure(owner).find("outside the shared session"));
+
+  backend.running = backend.held = false;
+  a = owner.acquire(kDomain);
+  EXPECT_EQ(2, backend.opens);
+  a.reset();
+  EXPECT_EQ(1, backend.closes);
+}
+
+TEST_F(SessionOwner, ShutdownBeforeOpenReturnsIsRefusedAndCanBeRetried)
+{
+  backend.after_start = [&]() {backend.stop_outside();};
+  EXPECT_NE(std::string::npos, failure(owner).find("shut down outside"));
+  EXPECT_EQ(0, backend.closes);
+  backend.after_start = {};
+  auto a = acquire_without_waiting(owner);
+  EXPECT_EQ("", refusal(a));
+  EXPECT_EQ(2, backend.opens);
+  a.reset();
+  EXPECT_EQ(1, backend.closes);
+}
+
+TEST_F(SessionOwner, ReplacementBeforeOpenReturnsIsRefusedAndNeverClosed)
+{
+  backend.after_start = [&]() {
+      backend.stop_outside();
+      backend.start();
+    };
+  EXPECT_NE(std::string::npos, failure(owner).find("shut down outside"));
+  EXPECT_TRUE(backend.running);
+  EXPECT_EQ(0, backend.closes);
+  backend.after_start = {};
+  EXPECT_NE(std::string::npos, failure(owner).find("outside the shared session"));
+  backend.stop_outside();
+  EXPECT_EQ("", refusal(acquire_without_waiting(owner)));
+}
+
+TEST_F(SessionOwner, StartedOutsideDuringOpenIsRefusedAndNeverClosed)
+{
+  backend.before_start = [&]() {backend.start();};
+  EXPECT_NE(std::string::npos, failure(owner).find("outside the shared session"));
+  EXPECT_TRUE(backend.running);
+  EXPECT_EQ(0, backend.opens);
+  EXPECT_EQ(0, backend.closes);
+  backend.before_start = {};
+  backend.stop_outside();
+  EXPECT_EQ("", refusal(acquire_without_waiting(owner)));
+}
+
+TEST_F(SessionOwner, SignalBeforeOpenReturnsClosesTheSessionAndCanBeRetried)
+{
+  backend.after_start = [&]() {backend.running = false;};
+  EXPECT_NE(std::string::npos, failure(owner).find("stopped"));
+  EXPECT_EQ(1, backend.closes);
+  backend.after_start = {};
+  EXPECT_EQ("", refusal(acquire_without_waiting(owner)));
+}
+
+TEST_F(SessionOwner, StoppedLifetimeAllowsNoNewWorkButKeepsItsReferences)
+{
+  auto a = owner.acquire(kDomain);
+  Reference loan = a;
+  EXPECT_EQ("", refusal(a));
+  backend.running = false;  // A signal.
+  EXPECT_NE(std::string::npos, refusal(a).find("stopped"));
+  a.reset();
+  EXPECT_EQ(0, backend.closes);
+  backend.stop_outside();
+  EXPECT_NE(std::string::npos, refusal(loan).find("shut down outside"));
+  backend.start();  // Someone else's lifetime does not revive ours.
+  EXPECT_NE(std::string::npos, refusal(loan).find("shut down outside"));
 }
 
 TEST_F(SessionOwner, FailedStateCheckMayReleaseTheLastReference)

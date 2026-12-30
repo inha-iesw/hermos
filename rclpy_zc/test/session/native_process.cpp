@@ -1,8 +1,9 @@
 // Two independent users of the real Hermos session in a program without Python:
 // "a" is the adapter's RuntimeCore, "b" owns a plain hermos::Node.
 // Commands arrive on stdin so the test controls the order in which users come and go.
-#include <signal.h>
+#include "sigint.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iostream>
@@ -78,6 +79,7 @@ struct Native
 
   void publish(std::size_t size, std::uint64_t sequence)
   {
+    reference->require_running();  // hermos::Publisher itself does not check the session.
     auto loan = publisher->borrow_loaned_message();
     loan->sequence = sequence;
     loan->data.resize(size);
@@ -98,9 +100,8 @@ std::ptrdiff_t entries(const char * path)
 
 std::string state()
 {
-  struct sigaction action {};
-  sigaction(SIGINT, nullptr, &action);
-  const bool handler = (action.sa_flags & SA_SIGINFO) || action.sa_handler != SIG_DFL;
+  static const auto initial = session_test::sigint_action();  // First sampled at READY.
+  const bool handler = !session_test::has_sigint_handler(initial);
   std::ostringstream out;
   out << "active=" << hermos::ok() << " handler=" << handler <<
     " threads=" << entries("/proc/self/task") << " fds=" << entries("/proc/self/fd");
@@ -127,6 +128,9 @@ int main(int argc, char ** argv)
     {"fail-a", [&](auto &) {a = std::make_unique<Adapter>("not a name", topic);}},
     {"fail-b", [&](auto &) {b = std::make_unique<Native>("not a name", topic, domain);}},
     {"other-domain", [&](auto &) {b = std::make_unique<Native>("session_b", topic, domain + 1);}},
+    {"move-domain", [&](auto &) {
+        setenv("ROS_DOMAIN_ID", std::to_string(domain + 1).c_str(), 1);
+      }},
     {"second-a", [&](auto &) {Adapter second("session_a2", topic);}},
     {"close-a", [&](auto &) {a.reset();}},
     {"close-b", [&](auto &) {b.reset();}},
