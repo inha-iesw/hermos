@@ -13,6 +13,8 @@ QUANTILES = ('p50', 'p95', 'p99')
 def matrix(settings):
     """Keep the original receiver factorial fixed. W and D are a separate publisher pair."""
     pairs = baseline_matrix(settings)
+    if settings.get('nsys_trace') and not (settings.get('packed_fill') and settings.get('packed_sum')):
+        raise ValueError('Nsight diagnostics require both packed kernels')
     selected = settings.get('arms')
     if selected is not None and (not selected or len(set(selected)) != len(selected) or
                                  set(selected) - {'A', 'B', 'W', 'D', *ROWS[0]}):
@@ -42,6 +44,10 @@ def matrix(settings):
                 base = dict(base, timing_diagnostics=True, headline_eligible=False)
             if settings.get('ready_diagnostics'):
                 base = dict(base, ready_diagnostics=True, headline_eligible=False)
+            if settings.get('nsys_trace'):
+                base = dict(base, nsys_trace=True, headline_eligible=False)
+                if settings.get('trace_clocks'):
+                    base['trace_clocks'] = True
             result.append(dict(base, name=f"{base['name']}-{arm}", topic=f"{base['topic']}_{arm}",
                                arm=arm, native_rx=arm in ('C10', 'C11', 'W', 'D'),
                                mapping_cache=arm in ('C01', 'C11', 'W', 'D')))
@@ -53,6 +59,7 @@ def _valid(group, arms):
                not group[arm]['case'].get('capacity') and
                not group[arm]['case'].get('timing_diagnostics') and
                not group[arm]['case'].get('ready_diagnostics') and
+               not group[arm]['case'].get('nsys_trace') and
                not group[arm]['case'].get('resource_diagnostics') and
                group[arm]['all_subscribers_completion_ns'] and
                all(group[arm]['all_subscribers_completion_ns'][key] > 0 for key in QUANTILES)

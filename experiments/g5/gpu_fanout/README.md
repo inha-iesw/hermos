@@ -386,6 +386,90 @@ concurrent teardown. Omitting `--pin` preserves the original affinity.
 )
 ```
 
+### GPU submission and completion traces
+
+Use the same checked receiver and packed CUDA build as above. On Thor this
+requires Nsight Systems at `/usr/local/cuda-13.2/bin/nsys`. The profiler
+runs inside the existing diagnostic namespaces after the bootstrap drops
+privileges. Its coordinator registers the peers as one Group and uses the
+same discovery, drain and save steps as the normal run. The profiler and
+coordinator can change timings. Only the regular uninstrumented stage
+contributes to paired speedups. Run each device stage in its own idle window,
+using a fresh absolute output path and the matching verified device bundle.
+
+The prepared 2026-12-27 workspace keeps the previous default bundle for
+its original CPU manifest. For this installation, select the matching
+bundle in the experiment shell before the commands below. Fresh builds
+with a verified default bundle can skip this export.
+
+```bash
+export RCLPY_HERMOS_DEVICE_BUNDLE="$PWD/build/hermos/device-p0-4122994-01"
+```
+
+```bash
+run=experiments/g5/gpu_fanout/run.sh
+out="$PWD/log/hermos/g5"
+export PYTHONFAULTHANDLER=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+work=(--native --build-id 05 --serial-close --dds-shm --reuse-staging
+      --fast-id 02 --packed-sum --packed-fill)
+large=(--size 268435456 --rates 2 --warmup 8 --samples 64 --repeats 2)
+pair=(--arms A C11 --subscribers 8)
+ref="$out/gpu-native-ref-repeat"
+trace="$out/gpu-native-trace-repeat"
+bash "$run" "$ref" "${work[@]}" "${large[@]}" "${pair[@]}"
+python3 -B -m experiments.g5.gpu_fanout.native.study "$ref"
+bash "$run" "$trace" "${work[@]}" "${large[@]}" "${pair[@]}" --nsys-trace
+python3 -B -m experiments.g5.gpu_fanout.diagnostics.timeline "$trace" > "$trace/timeline.csv"
+bash "$run" "$out/gpu-native-count-repeat" "${work[@]}" "${large[@]}" \
+  --arms C11 --subscribers 1 2 4 --nsys-trace
+bash "$run" "$out/gpu-native-clock-repeat" "${work[@]}" "${large[@]}" \
+  --arms C11 --subscribers 4 8 --nsys-trace --trace-clocks
+```
+
+`--nsys-trace` requires both packed kernels and excludes capacity,
+receiver cost, readiness and resource instrumentation. Each case keeps
+`trace.nsys-rep`, `trace.sqlite`, the profiler command and log, peer reports,
+and supervisor teardown evidence. Replay checks the registered PIDs, the
+CUDA copy inventory including warm-up, stream order, and launch correlations
+within each process. NVTX identifies the local receipt ordinal. The existing
+post-completion checks supply its payload ID without an extra synchronization.
+
+`diagnostics.timeline` audits the stage and writes one row per reader on
+each complete measured ID. Sort by `case, sequence, rank` for host completion
+order. The `host_*` durations use peer monotonic timestamps. CUDA and NVTX
+offsets refer to the start of the publisher range in the trace. Never
+subtract timestamps from the two clocks. `launch_to_start_ns` is signed
+because the GPU can start before the launch call returns. `reduce_ns`
+includes any interruptions between kernel start and end.
+`started_before_first_end` counts first-stage reductions that started before
+the earliest such reduction ended. It does not measure simultaneous execution.
+
+`--trace-clocks` adds read-only GPC and memory-controller devfreq sampling
+in the coordinator. After each pair of reads the observer waits 2 ms.
+Only samples entirely between fill preparation and the first host completion
+contribute to the window count and extrema. Separately, `pre_fill_gpc_hz`
+is the last reading completed by fill start. Its age in
+`pre_fill_sample_age_ns` is measured from the beginning of that read.
+Check this age before interpreting a prior sample. Missing fields are empty.
+An observed frequency does not establish the operating point throughout a kernel.
+See the [matched results](native/fastpath/EVIDENCE.md#gpu-submission-and-completion).
+
+For the uninstrumented 30 Hz controls keep `work` above and run the two
+sizes separately. The 4K case is 24,883,200 contiguous uint8 elements.
+
+```bash
+video=(--rates 30 --subscribers 1 8 --arms A C11 --warmup 48 --samples 300 --repeats 2)
+bash "$run" "$out/gpu-native-4m-repeat" "${work[@]}" "${video[@]}" --size 4194304
+bash "$run" "$out/gpu-native-4k-repeat" "${work[@]}" "${video[@]}" --size 24883200
+```
+
+To reproduce the corresponding diagnostics, use `--subscribers 8` in
+`video` and append `--nsys-trace` with fresh stage paths. Within each
+`case, sequence` group, sort rows by `reduce_start_ns`. For consecutive
+rows i and j, the inter-reader gap is `reduce_start_ns[j] - finish_end_ns[i]`.
+Compare `launch_return_ns[j]` and `fill_end_ns[j]` with `finish_end_ns[i]`
+to check which calls and producer kernels had already finished.
+
 ### Sustained delivery and size extension
 
 For `--capacity`, a failed pre-publication borrow with the exact

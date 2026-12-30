@@ -53,12 +53,16 @@ def _case(path, case, install):
     if _read(path / 'config.json') != case:
         raise ValueError(f'case config changed in {path}')
     n = case['subscribers']
-    verify_teardown(_read(path / 'teardown.json'), n + 1)
     if case.get('serial_close'):
         check_close(path, ['publisher', *(f'subscriber-{i}' for i in range(1, n + 1))])
     publisher = _read(path / 'publisher.json')
     readers = [_read(path / f'subscriber-{index}.json') for index in range(1, n + 1)]
     check_peers(case, [publisher, *readers])
+    if case.get('nsys_trace'):
+        from ..diagnostics.trace import verify_trace
+        verify_trace(path, [publisher, *readers])
+    else:
+        verify_teardown(_read(path / 'teardown.json'), n + 1)
     validate_record(publisher, case)
     for reader in readers:
         if install:

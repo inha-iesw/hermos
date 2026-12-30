@@ -80,6 +80,7 @@ def factory(runtime, arguments, *, observer=None):
                   time_namespace=os.readlink('/proc/self/ns/time'),
                   diagnostic_dtoh_bytes_per_sample=16 if role == 'subscriber' else 0)
     observe_ready = readiness_observer(report, stream, completion)
+    nvtx = torch.cuda.nvtx if config.get('nsys_trace') else None
     ready = started = finished = False
     pending = b''
 
@@ -95,6 +96,8 @@ def factory(runtime, arguments, *, observer=None):
     def callback(lease):
         if observer is not None:
             observer.begin()
+        if nvtx:
+            nvtx.range_push(f'g5.read.{len(records)}')
         entered = time.monotonic_ns()
         tensor = lease.as_tensor(stream=stream)
         if tuple(tensor.shape) != (size,) or tensor.dtype != torch.uint8:
@@ -102,6 +105,8 @@ def factory(runtime, arguments, *, observer=None):
         with torch.cuda.stream(stream):
             if observe_ready is not None:
                 observe_ready()
+            if nvtx:
+                nvtx.mark('g5.sum')
             checksum = packed(tensor) if packed is not None else tensor.sum(dtype=torch.int64)
             completion.record(stream)
         if observer is None:
@@ -109,6 +114,8 @@ def factory(runtime, arguments, *, observer=None):
         else:
             observer.call('gpu_completion_wait', completion.synchronize)
         gpu_done = time.monotonic_ns()
+        if nvtx:
+            nvtx.range_pop()
         # Only these scalar diagnostics copy to the host, after the timed GPU read.
         with torch.cuda.stream(stream):
             header = tensor[:8].view(torch.int64)
@@ -146,6 +153,8 @@ def factory(runtime, arguments, *, observer=None):
         sequence = len(records)
         if observer is not None:
             observer.begin()
+        if nvtx:
+            nvtx.range_push(f'g5.publish.{sequence}')
         fill_started = time.monotonic_ns()
         try:
             borrowed = endpoint.borrow_tensor((size,), torch.uint8, f'cuda:{runtime.device}', stream)
@@ -177,6 +186,8 @@ def factory(runtime, arguments, *, observer=None):
                 observer.record_span('fill_and_alias_release', fill_commands_started, published)
             endpoint.publish(loan)
             returned = time.monotonic_ns()
+        if nvtx:
+            nvtx.range_pop()
         records.append([sequence, fill_started, published, returned])
         if observer is not None:
             observer.end(sequence)

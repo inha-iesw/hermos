@@ -88,6 +88,7 @@ def main():
                   torch_version=torch.__version__, cuda_version=torch.version.cuda,
                   device_name=torch.cuda.get_device_name(0))
     observe_ready = readiness_observer(report, stream, completion)
+    nvtx = torch.cuda.nvtx if config.get('nsys_trace') else None
     ready = started = finished = stopped = False
     if config.get('dds_shm'):
         from .native.dds import mapped_segment
@@ -103,6 +104,8 @@ def main():
                                 resource_diagnostics=report['resource_diagnostics'])
 
     def callback(message):
+        if nvtx:
+            nvtx.range_push(f'g5.read.{len(records)}')
         entered = time.monotonic_ns()
         host = torch.frombuffer(message.data, dtype=torch.uint8)
         if host.numel() != size:
@@ -111,10 +114,14 @@ def main():
             tensor = host.to('cuda:0')
             if observe_ready is not None:
                 observe_ready()
+            if nvtx:
+                nvtx.mark('g5.sum')
             checksum = packed(tensor) if packed is not None else tensor.sum(dtype=torch.int64)
             completion.record(stream)
         completion.synchronize()
         gpu_done = time.monotonic_ns()
+        if nvtx:
+            nvtx.range_pop()
         # Match the IPC peer: two scalar reads occur after timed GPU completion.
         with torch.cuda.stream(stream):
             header = tensor[:8].view(torch.int64)
@@ -138,6 +145,8 @@ def main():
 
     def publish_one():
         sequence = len(records)
+        if nvtx:
+            nvtx.range_push(f'g5.publish.{sequence}')
         fill_started = time.monotonic_ns()
         with torch.cuda.stream(stream):
             if fill is None:
@@ -161,6 +170,8 @@ def main():
         published = time.monotonic_ns()
         endpoint.publish(message)
         returned = time.monotonic_ns()
+        if nvtx:
+            nvtx.range_pop()
         records.append([sequence, fill_started, published, returned])
         boundary(sequence)
         if len(records) == total:

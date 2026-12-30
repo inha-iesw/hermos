@@ -137,11 +137,17 @@ def run_case(case, settings, path, *, receiver_env=None, check_receiver=validate
                                       config_path, path / f'{role}.json'),
                      env=environment | (publisher_environment(case) if index == 0 else receiver_env or {}))
                 for index, role in enumerate(roles)]
-    execute_fanout(commands, path, expected=case['warmup'] + case['samples'],
-                   period_ns=case['period_ns'], serial_close=case.get('serial_close', False))
+    if case.get('nsys_trace'):
+        from .diagnostics.trace import profile, verify_trace
+        profile(commands, path)
+    else:
+        execute_fanout(commands, path, expected=case['warmup'] + case['samples'],
+                       period_ns=case['period_ns'], serial_close=case.get('serial_close', False))
     if case.get('serial_close'):
         check_close(path, roles)
     records = [json.loads((path / f'{role}.json').read_text()) for role in roles]
+    if case.get('nsys_trace'):
+        verify_trace(path, records)
     validate_record(records[0], case)
     for record in records[1:]:
         check_receiver(record, case)
@@ -175,6 +181,10 @@ def arguments(*, experimental=False):
                             help='instrument HERM0S receivers only, suppress speedups')
         parser.add_argument('--ready-diagnostics', action='store_true',
                             help='synchronize a pre-checksum stream marker on all receivers, suppress speedups')
+        parser.add_argument('--nsys-trace', action='store_true',
+                            help='diagnostic CUDA/NVTX trace of the registered peers, suppress speedups')
+        parser.add_argument('--trace-clocks', action='store_true',
+                            help='sample Thor devfreq during a separate Nsight run')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--size', type=int, choices=SIZES, default=24883200)
     parser.add_argument('--subscribers', type=int, nargs='+', choices=SUBSCRIBERS, default=[8])
@@ -189,6 +199,11 @@ def arguments(*, experimental=False):
     parser.add_argument('--reuse-staging', action='store_true',
                         help='copy the full device payload into a reusable pageable Vanilla message array')
     args = parser.parse_args()
+    if experimental and args.trace_clocks and not args.nsys_trace:
+        parser.error('clock observations require --nsys-trace')
+    if experimental and args.nsys_trace and (
+            args.capacity or args.receiver_costs or args.ready_diagnostics or args.resource_diagnostics):
+        parser.error('run Nsight separately from capacity and other diagnostics')
     if experimental and args.capacity and (
             args.receiver_costs or args.ready_diagnostics or args.resource_diagnostics):
         parser.error('run capacity sweeps without diagnostic instrumentation')
@@ -218,7 +233,8 @@ def arguments(*, experimental=False):
     if experimental and args.ready_diagnostics:
         settings['ready_diagnostics'] = True
     if experimental:
-        for name in ('arms', 'serial_close', 'fast_id', 'packed_sum', 'packed_fill', 'blocking', 'capacity'):
+        for name in ('arms', 'serial_close', 'fast_id', 'packed_sum', 'packed_fill', 'blocking',
+                     'capacity', 'nsys_trace', 'trace_clocks'):
             if getattr(args, name):
                 settings[name] = getattr(args, name)
     return args, settings

@@ -112,7 +112,8 @@ def report(results, output, protocol):
             stats = result['capacity']
             lines.append(f"| {result['case']['name']} | {stats['lost_warmup']} | {stats['pool_full']} | "
                          f"{stats['completed_hz']:.2f} | {stats['sustained']} |")
-    elif any(protocol.get(key) for key in ('timing_diagnostics', 'resource_diagnostics', 'ready_diagnostics')):
+    elif any(protocol.get(key) for key in (
+            'timing_diagnostics', 'resource_diagnostics', 'ready_diagnostics', 'nsys_trace')):
         lines += ['', 'Diagnostic run only. No performance ratios are eligible.', '']
     else:
         lines += ['', 'See `comparisons.json` for paired ratios, 50× budgets and factorial effects in ns.',
@@ -135,6 +136,9 @@ def main():
 
     def provenance():
         identity = capture_profile(capture(args.build_id), settings)
+        if args.nsys_trace:
+            from ..diagnostics.trace import trace_identity
+            trace_identity(identity)
         if verified_slots(build) < settings['blocks'] and any(c['mapping_cache'] for c in cases):
             raise ValueError('selected cache cannot cover the requested pool')
         return capture_fast(identity, args.fast_id) if args.fast_id else identity

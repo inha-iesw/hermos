@@ -80,7 +80,8 @@ def pair_key(case):
                  'period_ns', 'warmup', 'samples', 'depth', 'dtype', 'blocks', 'max_reads',
                  'descriptor_bytes', 'max_retained_bytes', 'resource_diagnostics',
                  'timing_diagnostics', 'ready_diagnostics', 'dds_shm', 'reuse_staging', 'serial_close',
-                 'fast_id', 'packed_sum', 'packed_fill', 'blocking', 'capacity'))
+                 'fast_id', 'packed_sum', 'packed_fill', 'blocking', 'capacity', 'nsys_trace',
+                 'trace_clocks'))
 
 
 def matched_rates(results):
@@ -104,6 +105,8 @@ def paired_effects(results):
                       valid=False)
         if control is None:
             effect['reason'] = 'missing baseline'
+        elif result['case'].get('nsys_trace'):
+            effect['reason'] = 'Nsight diagnostics are excluded from performance comparisons'
         elif result['case'].get('ready_diagnostics'):
             effect['reason'] = 'readiness diagnostics are excluded from performance comparisons'
         elif result['case'].get('resource_diagnostics'):
