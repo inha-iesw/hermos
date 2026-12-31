@@ -13,6 +13,8 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>rclpy_hermos_adapters</exec_depend>
   <exec_depend>hermos_launch</exec_depend>
+  <exec_depend>hermos_ioctl_wrapper</exec_depend>
+  <exec_depend>ros2hermos_discovery_agent</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <test_depend>ament_cmake_pytest</test_depend>

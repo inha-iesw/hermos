@@ -110,6 +110,8 @@ ros2 launch hermos_cpu_examples cpu_pipeline.launch.py namespace:=camera
 ```
 
 예제는 유한 개수의 Image를 전송하고 전체 byte 내용과 수신 수를 확인한 뒤 종료합니다.
+발행자는 구독자가 모든 Image를 처리했는지 확인한 뒤 닫습니다. 이 대기 시간도 발행자의 제한 시간
+(`--timeout`, 기본 15초)에 포함되며, 제한을 넘기면 실패로 끝납니다.
 C++ 수신 예제는 `ros2 run hermos_cpu_examples cpp_image_reader`, C++ 발행 예제는
 `ros2 run hermos_cpu_examples cpp_image_peer --ros-args -p role:=publisher`입니다.
 이 독립 CPU 실행에는 GPU supervisor나 private GPU epoch가 필요하지 않습니다.

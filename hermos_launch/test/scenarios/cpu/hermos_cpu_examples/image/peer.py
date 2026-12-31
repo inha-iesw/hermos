@@ -1,6 +1,7 @@
 """Send or validate six small Images through the installed CPU wrapper."""
 
 import argparse
+from functools import partial
 import json
 import os
 import signal
@@ -16,6 +17,7 @@ from rclpy_hermos import Node, SubscriptionLimits
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
+from hermos_cpu_examples.image.delivery import wait_until_received
 from hermos_runtime.environment.process import loaded_paths, malloc_provider
 
 
@@ -105,6 +107,11 @@ def main():
                 emit('published', count=count)
         if count != args.count and not stopped:
             raise RuntimeError(f'Image timeout: {count}/{args.count}')
+        # The kernel drops unread messages when their publisher closes.
+        if publisher is not None and not stopped:
+            wait_until_received(node.resolve_topic_name('image'), node.context.get_domain_id(),
+                                executor, stopped, started + args.timeout,
+                                partial(emit, 'waiting'))
         # A short drain permits the final DDS callback without retaining native aliases.
         if not stopped:
             executor.spin_once(timeout_sec=0.05)

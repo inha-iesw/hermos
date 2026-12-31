@@ -1,5 +1,6 @@
 """Actual ros2 run/launch checks in a relocated, source-independent CPU installation."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -179,3 +180,81 @@ def test_subscriber_first_shutdown_preserves_publisher_completion(installed, pee
     writer.event('ready')
     assert reader.finish()['count'] == 2
     assert writer.finish()['count'] == 12
+
+
+@contextmanager
+def paused(ready):
+    """Stop a subscriber before its publisher starts, so every Image stays unread in the kernel."""
+    os.kill(ready['pid'], signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        os.kill(ready['pid'], signal.SIGCONT)
+
+
+def subscriber_args(subscriber, count=6):
+    return run_args(subscriber, 'subscriber' if subscriber == 'image_peer' else None, count)
+
+
+def assert_still_waiting(writer):
+    time.sleep(0.5)
+    assert writer.process.poll() is None
+    assert not any(event['event'] in ('done', 'closed') for event in writer.events)
+
+
+@pytest.mark.parametrize('subscriber', ['image_peer', 'cpp_image_reader'])
+def test_publisher_waits_for_paused_subscriber(installed, peers, subscriber):
+    reader = peers(subscriber_args(subscriber))
+    with paused(reader.event('ready')):
+        writer = peers(run_args('image_peer', 'publisher'))
+        waiting = writer.event('waiting')
+        assert (waiting['queued'], waiting['retained']) == (6, 0)
+        assert_still_waiting(writer)
+    assert writer.finish()['count'] == 6
+    assert reader.finish()['count'] == 6
+
+
+def test_cpp_publisher_waits_for_paused_subscriber(installed, peers):
+    reader = peers(subscriber_args('image_peer'))
+    with paused(reader.event('ready')):
+        writer = peers([*run_args('cpp_image_peer'), '-p', 'role:=publisher'])
+        assert writer.event('waiting')['subscribers'] == 1
+        assert_still_waiting(writer)
+    assert writer.finish()['count'] == 6
+    assert reader.finish()['count'] == 6
+
+
+@pytest.mark.parametrize('number', [signal.SIGINT, signal.SIGTERM])
+def test_signal_ends_publisher_wait(installed, peers, number):
+    reader = peers(subscriber_args('image_peer'))
+    with paused(reader.event('ready')):
+        writer = peers(run_args('image_peer', 'publisher'))
+        ready = writer.event('ready')
+        writer.event('waiting')
+        os.kill(ready['pid'], number)
+        result = writer.finish()
+        assert result['signal'] == number and result['count'] == 6
+
+
+def test_unread_images_fail_publisher_at_its_timeout(installed, peers):
+    reader = peers(subscriber_args('image_peer'))
+    with paused(reader.event('ready')):
+        args = run_args('image_peer', 'publisher')
+        split = args.index('--ros-args')
+        writer = peers([*args[:split], '--timeout', '4', *args[split:]])
+        writer.event('waiting')
+        assert writer.process.wait(timeout=20) != 0
+        writer.reader.join(timeout=2)
+        assert 'Image receive timeout: 6 queued, 0 retained' in ''.join(writer.lines)
+        assert not any(event['event'] in ('done', 'closed') for event in writer.events)
+
+
+@pytest.mark.parametrize('subscriber', ['image_peer', 'cpp_image_reader'])
+def test_publisher_leaves_subscriber_waiting_for_more(installed, peers, subscriber):
+    reader = peers(subscriber_args(subscriber, count=12))
+    ready = reader.event('ready')
+    writer = peers(run_args('image_peer', 'publisher'))
+    assert writer.finish()['count'] == 6
+    os.kill(ready['pid'], signal.SIGINT)
+    result = reader.finish()
+    assert result['signal'] == signal.SIGINT and result['count'] == 6

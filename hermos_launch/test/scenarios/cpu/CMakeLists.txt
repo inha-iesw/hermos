@@ -24,6 +24,7 @@ install(DIRECTORY config/ DESTINATION share/${PROJECT_NAME}/config)
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_cpu_example_installation test/test_discovery.py TIMEOUT 30)
+  ament_add_pytest_test(test_cpu_example_delivery test/test_delivery.py TIMEOUT 30)
   ament_add_pytest_test(test_cpu_installed_examples test/test_installed.py TIMEOUT 180)
   set_tests_properties(test_cpu_installed_examples PROPERTIES
     LABELS "pytest;system;requires_kernel_module;requires_heaphook")

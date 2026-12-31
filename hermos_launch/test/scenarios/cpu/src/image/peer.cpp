@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <dlfcn.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -44,6 +45,30 @@ void ready(const std::shared_ptr<hermos::Node> & node, const std::string & role,
   std::cout << "]}" << std::endl;
 }
 
+/// Return once no subscriber is left or a signal arrives; throw when the deadline passes first.
+void wait_for_subscribers(const std::shared_ptr<hermos::Node> & node,
+  const std::chrono::steady_clock::time_point deadline)
+{
+  using Clock = std::chrono::steady_clock;
+  std::size_t open = 0;
+  // A failed count exits the process, so none starts after a signal.
+  while (!stop_signal && Clock::now() < deadline) {
+    const auto latest = node->count_subscribers("image");
+    // A count completed after the deadline does not confirm that subscribers left in time.
+    if (stop_signal || Clock::now() >= deadline) {break;}
+    if (latest == 0) {return;}
+    if (open == 0) {
+      std::cout << "HERMOS_EXAMPLE {\"event\":\"waiting\",\"subscribers\":" << latest << "}"
+                << std::endl;
+    }
+    open = latest;
+    std::this_thread::sleep_until(std::min(Clock::now() + std::chrono::milliseconds(10), deadline));
+  }
+  if (stop_signal) {return;}
+  throw std::runtime_error(open > 0 ? "Image receive timeout: subscribers are still open" :
+    "Image receive timeout: receipt was not confirmed before the deadline");
+}
+
 void run_images(int argc, char ** argv)
 {
   rclcpp::NodeOptions options;
@@ -83,6 +108,8 @@ void run_images(int argc, char ** argv)
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (count != expected && !stop_signal) {throw std::runtime_error("Image publish timeout");}
+    // The kernel drops unread messages when their publisher closes, so let subscribers leave first.
+    wait_for_subscribers(node, deadline);
     std::cout << "HERMOS_EXAMPLE {\"event\":\"done\",\"role\":\"cpp_publisher\",\"count\":"
               << count << ",\"expected\":" << expected << ",\"signal\":" << stop_signal
               << "}" << std::endl;

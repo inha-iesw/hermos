@@ -12,6 +12,7 @@ PACKAGES = (
     'hermos_cpu_examples', 'hermos_launch', 'hermos_runtime', 'rclpy_hermos_adapters',
     'rclpy_hermos', 'rclpy_hermos_msgs', 'hermoslib',
     'hermos_cie_config_msgs', 'hermos_cie_thread_configurator',
+    'hermos_ioctl_wrapper', 'ros2hermos_discovery_agent',
 )
 
 
