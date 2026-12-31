@@ -60,7 +60,8 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
                   module_name='hermos_rclpy', module_mode='0660', grant_effective=True,
                   host_versions=('preexisting-srcversion', 'preexisting-srcversion'),
                   legacy_versions=(None, None), stall=False, interrupt=None,
-                  exit_on_signal=signal.SIGINT, interrupt_load=None, lost_identity=False):
+                  exit_on_signal=signal.SIGINT, interrupt_load=None, lost_identity=False,
+                  cuda_shm=((), ())):
     stage = tmp_path / 'session'
     if reuse:
         stage.mkdir()
@@ -88,6 +89,7 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
     read_text = Path.read_text
     read_bytes = Path.read_bytes
     glob = Path.glob
+    iterdir = Path.iterdir
     exists = Path.exists
     path_stat = Path.stat
     access = os.access
@@ -129,9 +131,32 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
     def simulated_glob(path, pattern):
         if str(path) == '/proc' and pattern == '[0-9]*/stat':
             return iter([Path('/proc/987654/stat')])
+        if str(path) == '/dev/shm' and isinstance(cuda_shm, Path):
+            return glob(cuda_shm, pattern)
         if str(path) in ('/tmp', '/dev/shm'):
             return iter(())
         return glob(path, pattern)
+
+    def simulated_iterdir(path):
+        if str(path) != '/dev/shm':
+            return iterdir(path)
+        if isinstance(cuda_shm, Path):
+            return iterdir(cuda_shm)
+        # Sizes before loading, then after the test or unload. An exception in place
+        # of the sizes fails the directory read; one among the sizes fails that stat().
+        sizes = cuda_shm['test' in state['calls'] or 'rmmod' in state['calls']]
+        if isinstance(sizes, Exception):
+            raise sizes
+
+        def entry(name, size):
+            def entry_stat():
+                if isinstance(size, Exception):
+                    raise size
+                return SimpleNamespace(st_size=size)
+            return SimpleNamespace(name=name, stat=entry_stat)
+
+        unrelated = entry('sem.unrelated', AssertionError('unrelated object inspected'))
+        return iter([unrelated, *(entry(f'cuda.shm.{i}', size) for i, size in enumerate(sizes))])
 
     def simulated_exists(path):
         if str(path) in (MODULE, '/dev/hermos_rclpy'):
@@ -236,6 +261,7 @@ def run_simulated(monkeypatch, tmp_path, counts=(0,), test_code=0, removal=0,
         patch.setattr(Path, 'read_text', simulated_text)
         patch.setattr(Path, 'read_bytes', simulated_bytes)
         patch.setattr(Path, 'glob', simulated_glob)
+        patch.setattr(Path, 'iterdir', simulated_iterdir)
         patch.setattr(os, 'uname', lambda: SimpleNamespace(
             release=manifest['kernel'], machine=manifest['architecture']))
         patch.setattr(Path, 'exists', simulated_exists)
@@ -539,6 +565,91 @@ def test_artifact_mismatch_prevents_module_loading(monkeypatch, tmp_path, select
         bundle=tmp_path / 'fresh-bundle' if selected_bundle else None)
     assert isinstance(outcome, AssertionError)
     assert record is None and state['calls'] == []
+
+
+@pytest.mark.parametrize('sizes', [(), (81920,), (81920, 4096)])
+def test_unchanged_cuda_shm_keeps_the_test_exit_code(monkeypatch, tmp_path, sizes):
+    outcome, record, _, _ = run_simulated(
+        monkeypatch, tmp_path, cuda_shm=(sizes, sizes), test_code=2)
+    assert outcome == record['runner_exit_code'] == 2
+    assert record['cuda_shm_before'] == record['cuda_shm_after'] == {
+        'files': len(sizes), 'bytes': sum(sizes)}
+    assert record['cuda_shm_preserved'] is True
+
+
+@pytest.mark.parametrize('test_code', [0, 2])
+@pytest.mark.parametrize('before,after', [
+    ((), (81920,)),
+    ((81920,), ()),
+    ((81920,), (81921,)),
+    ((81920,), (40960, 40960)),
+])
+def test_cuda_shm_change_fails_teardown(monkeypatch, tmp_path, capsys, before, after, test_code):
+    outcome, record, state, _ = run_simulated(
+        monkeypatch, tmp_path, cuda_shm=(before, after), test_code=test_code)
+    assert outcome == record['runner_exit_code'] == 70
+    assert state['calls'] == ['insmod', 'test', 'rmmod']
+    assert record['test_exit_code'] == test_code
+    assert record['cuda_shm_preserved'] is False
+    assert all(record[key] for key in ('owned_module_unloaded', 'preexisting_sockets_preserved',
+                                       'metadata_preserved', 'preexisting_module_preserved'))
+    assert json.loads(capsys.readouterr().out)['cuda_shm_preserved'] is False
+
+
+@pytest.mark.parametrize('before', [
+    PermissionError('directory'), (81920, FileNotFoundError('file'))])
+def test_unreadable_cuda_shm_before_loading_stops_without_session_json(
+        monkeypatch, tmp_path, before):
+    outcome, record, state, stage = run_simulated(monkeypatch, tmp_path, cuda_shm=(before, ()))
+    assert outcome is (before if isinstance(before, Exception) else before[1])
+    assert stage.is_dir() and record is None and state['calls'] == []
+
+
+@pytest.mark.parametrize('after,error', [
+    (PermissionError('directory'), "PermissionError('directory')"),
+    ((81920, FileNotFoundError('file')), "FileNotFoundError('file')"),
+])
+def test_unreadable_cuda_shm_after_unloading_fails_teardown(monkeypatch, tmp_path, after, error):
+    outcome, record, state, _ = run_simulated(monkeypatch, tmp_path, cuda_shm=((), after))
+    assert outcome == 70 and state['calls'] == ['insmod', 'test', 'rmmod']
+    assert record['teardown_error'] == error
+    assert 'cuda_shm_after' not in record and 'cuda_shm_preserved' not in record
+    assert record['test_exit_code'] == 0
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root bypasses directory permissions')
+@pytest.mark.parametrize('blocked', ['before', 'after'])
+def test_real_unreadable_cuda_shm_directory_is_not_an_empty_inventory(
+        monkeypatch, tmp_path, blocked):
+    # pathlib itself decides whether this error surfaces: glob() reports no matches.
+    shm = tmp_path / 'shm'
+    shm.mkdir()
+
+    def leave_object(stage, kwargs):
+        (shm / 'cuda.shm.test').write_bytes(bytes(81920))
+        shm.chmod(0o300)
+
+    if blocked == 'before':
+        shm.chmod(0o300)
+    try:
+        outcome, record, state, _ = run_simulated(
+            monkeypatch, tmp_path, cuda_shm=shm, execute=leave_object)
+    finally:
+        shm.chmod(0o700)
+    if blocked == 'before':
+        assert isinstance(outcome, PermissionError)
+        assert record is None and state['calls'] == []
+    else:
+        assert outcome == 70 and record['test_exit_code'] == 0
+        assert record['teardown_error'].startswith('PermissionError')
+        assert 'cuda_shm_after' not in record and 'cuda_shm_preserved' not in record
+
+
+def test_cuda_shm_is_compared_when_the_command_never_starts(monkeypatch, tmp_path):
+    outcome, record, _, _ = run_simulated(
+        monkeypatch, tmp_path, cuda_shm=((), (81920,)), accessible=False, group_change=False)
+    assert outcome == 70 and record['cuda_shm_preserved'] is False
+    assert 'test_exit_code' not in record and 'session_error' in record
 
 
 def test_absent_preexisting_module_stays_absent(monkeypatch, tmp_path):

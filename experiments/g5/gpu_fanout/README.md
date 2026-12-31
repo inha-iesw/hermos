@@ -400,10 +400,20 @@ using a fresh absolute output path and the matching verified device bundle.
 The prepared 2026-12-27 workspace keeps the previous default bundle for
 its original CPU manifest. For this installation, select the matching
 bundle in the experiment shell before the commands below. Fresh builds
-with a verified default bundle can skip this export.
+with a verified default bundle can skip this export. The earlier
+`device-p0-4122994-01` predates the runner's `cuda.shm.*` comparison and
+its source check now rejects it.
+
+`device-p0-cuda-shm-01` is kept only as a record. It predates the runner's
+fix for unreadable shared-memory directories, so the source check rejects it
+even at `a517005`. The installed `cpu-manifest.json` records the Git HEAD, and
+each bundle pins that manifest. Any later commit therefore invalidates both,
+even with identical sources. After the last commit before a measurement,
+rebuild and reinstall `hermos_runtime`, then build a bundle under a new name.
+Replace `<new-bundle>` below with that name once `verify_bundle()` accepts it.
 
 ```bash
-export RCLPY_HERMOS_DEVICE_BUNDLE="$PWD/build/hermos/device-p0-4122994-01"
+export RCLPY_HERMOS_DEVICE_BUNDLE="$PWD/build/hermos/<new-bundle>"
 ```
 
 ```bash

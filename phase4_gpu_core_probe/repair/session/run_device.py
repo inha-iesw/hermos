@@ -145,7 +145,8 @@ assert not Path('/sys/module/hermos_rclpy').exists()
 assert not Path('/dev/hermos_rclpy').exists()
 record['sockets_before'] = sorted(str(p) for p in Path('/tmp').glob('cuda_memory_pool_*.sock'))
 record['metadata_before'] = sorted(str(p) for p in Path('/dev/shm').glob('rclpy_zc_gpu_v1_*'))
-cuda_shm = list(Path('/dev/shm').glob('cuda.shm.*'))
+# glob() would report an unreadable directory as empty; iterdir() raises.
+cuda_shm = [p for p in Path('/dev/shm').iterdir() if p.name.startswith('cuda.shm.')]
 record['cuda_shm_before'] = {'files': len(cuda_shm), 'bytes': sum(p.stat().st_size for p in cuda_shm)}
 loaded = False
 interrupted = []
@@ -210,13 +211,14 @@ finally:
         record['preexisting_module_preserved'] = all(
             record[name + '_srcversion_after'] == record[name + '_srcversion']
             for name in ('hermos', 'agnocast'))
-        cuda_shm = list(Path('/dev/shm').glob('cuda.shm.*'))
+        cuda_shm = [p for p in Path('/dev/shm').iterdir() if p.name.startswith('cuda.shm.')]
         record['cuda_shm_after'] = {'files': len(cuda_shm), 'bytes': sum(p.stat().st_size for p in cuda_shm)}
+        record['cuda_shm_preserved'] = record['cuda_shm_after'] == record['cuda_shm_before']
     except Exception as error:
         record['teardown_error'] = repr(error)
     teardown_ok = (all(record.get(key) for key in (
         'owned_module_unloaded', 'preexisting_sockets_preserved',
-        'metadata_preserved', 'preexisting_module_preserved')) and
+        'metadata_preserved', 'preexisting_module_preserved', 'cuda_shm_preserved')) and
         record.get('rmmod_exit_code', 0) == 0 and
         'rmmod_error' not in record and 'teardown_error' not in record)
     record['runner_exit_code'] = record.get('test_exit_code', 1) if teardown_ok else 70

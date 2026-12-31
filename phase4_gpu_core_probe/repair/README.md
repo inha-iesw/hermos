@@ -223,7 +223,9 @@ python3 phase4_gpu_core_probe/repair/session/run_device.py \
 
 This selects the namespace acceptance suite. Omitting `-R` runs the full diagnostic
 suite, including earlier unisolated cases that can leave host `cuda.shm.*` residue
-on the tested driver. Host ownership/bootstrap regressions now run in
+on the tested driver. Such residue makes the runner return 70 even when every
+test passes; `test_exit_code` keeps the test result.
+Host ownership/bootstrap regressions now run in
 `hermos_runtime`'s `test_supervision` target through `scripts/verify`.
 The installed entry is `ros2 run hermos_runtime hermos_supervisor`; its
 command manifest and restart options are documented in the
@@ -245,6 +247,8 @@ The tracked `session/run_device.py` requires an absolute, unused stage and a
 nonempty command. It verifies the artifact/source manifests before loading its
 module, waits for zero device holders before one normal unload attempt, and
 preserves test and teardown results separately. Teardown failure returns 70.
+The runner compares the file count and total bytes of `cuda.shm.*` before loading
+and after unloading; any difference is a teardown failure. It removes none of them.
 Commands have a one-hour deadline; set the positive, finite
 `RCLPY_HERMOS_DEVICE_TIMEOUT_SECONDS` value to change it. A deadline returns 124;
 INT/TERM returns 128 plus the signal number after cleanup. The runner starts an
@@ -479,7 +483,8 @@ teardown; the unisolated diagnostic path does not satisfy that boundary.
 | Resource containment | Per-epoch private IPC/mount namespace and tmpfs, complete teardown before retry | Final 23 isolated epochs include six non-GPU failure controls; 13 native unlink daemons exited zero, and a separate synthetic timeout child exited zero after release |
 
 Device-session `metadata_preserved` covers only `rclpy_zc_gpu_v1_*`.
-`cuda.shm.*` objects are outside that preservation check. The standalone
+`cuda.shm.*` objects are outside that preservation check; `cuda_shm_preserved`
+compares their file count and total bytes separately. The standalone
 [CUDA event probe](residency/event_probe.py) reproduces residue after explicit
 runtime IPC-event destruction and process exit, without HERMOS, heaphook or the
 repaired core. Runtime-only IPC events reproduce it, so mixing runtime and driver
