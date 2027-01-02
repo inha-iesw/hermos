@@ -34,7 +34,6 @@ class Node:
 
     def __init__(self, active=True):
         self.guards = []
-        self.executor = None
         self.context = SimpleNamespace(ok=lambda: active)
 
     def get_name(self):

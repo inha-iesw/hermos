@@ -129,9 +129,12 @@ TEST(SubscriberQueue, StopWakesAnIdleWaiterWithoutADataNotification)
   EXPECT_EQ(waiter.get(), 0U);
 }
 
-TEST(SubscriberQueue, NoGuardRetryWhileDrainingOrWaitingForATypedTake)
+TEST(SubscriberQueue, NoGuardRetryBeforeOrAfterTheFirstTake)
 {
-  for (bool typed : {false, true}) {
+  // Raw batch not taken yet, raw batch being drained, typed batch not taken yet.
+  for (const auto & [typed, taken] : {
+      std::pair{false, false}, std::pair{false, true}, std::pair{true, false}})
+  {
     SubscriberQueue queue(2, 14);
     auto storage = std::make_shared<int>(0);
     if (typed) {
@@ -142,7 +145,7 @@ TEST(SubscriberQueue, NoGuardRetryWhileDrainingOrWaitingForATypedTake)
       ASSERT_TRUE(queue.push({2, payload, 7, storage}));
     }
     const auto generation = queue.wait_for_wake(0);
-    if (!typed) {queue.take()->release();}  // The first callback is still running.
+    if (taken) {queue.take()->release();}  // The first callback is still running.
     auto waiter = std::async(std::launch::async, [&]() {return queue.wait_for_wake(generation);});
     EXPECT_EQ(waiter.wait_for(std::chrono::milliseconds(250)), std::future_status::timeout);
     queue.stop_admission();

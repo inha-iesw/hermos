@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from threading import RLock
 from typing import Any, Optional, Set
+from xml.etree import ElementTree
 
 from . import _native
 from .publisher import Publisher
@@ -25,6 +26,9 @@ class _DlInfo(ctypes.Structure):
 
 
 _active_runtime: Optional["HermosRuntime"] = None
+
+# First Humble release whose rmw_wait keeps a guard trigger arriving between its read and clear.
+_MINIMUM_FASTRTPS_RMW = (6, 2, 11)
 
 
 def _preload_hook_path() -> Path:
@@ -57,6 +61,26 @@ def _loaded_object_paths() -> Set[Path]:
             continue
         loaded.add(Path(fields[5].removesuffix(" (deleted)")).resolve())
     return loaded
+
+
+def _require_lossless_guards() -> None:
+    """Reject a loaded Fast DDS RMW that can lose a trigger and silently stop delivery."""
+    required = ".".join(map(str, _MINIMUM_FASTRTPS_RMW))
+    for library in _loaded_object_paths():
+        if library.name != "librmw_fastrtps_shared_cpp.so":
+            continue
+        # Read the manifest next to the loaded library, not one found on AMENT_PREFIX_PATH.
+        manifest = library.parent.parent / "share/rmw_fastrtps_shared_cpp/package.xml"
+        try:
+            version = ElementTree.parse(manifest).getroot().findtext("version", "").strip()
+            supported = tuple(map(int, version.split("."))) >= _MINIMUM_FASTRTPS_RMW
+        except (OSError, ElementTree.ParseError, ValueError):
+            version, supported = "unknown", False
+        if not supported:
+            raise RuntimeError(
+                f"subscriptions require rmw_fastrtps_shared_cpp {required} or newer, but "
+                f"{library} has version {version}; upgrade ros-humble-rmw-fastrtps-shared-cpp "
+                "and ros-humble-rmw-fastrtps-cpp")
 
 
 def _malloc_provider_path() -> Path:
@@ -286,6 +310,7 @@ class HermosRuntime:
             for name in ("create_guard_condition", "destroy_guard_condition"):
                 if not callable(getattr(self._rclpy_node, name, None)):
                     raise TypeError(f"rclpy_node must provide {name}()")
+            _require_lossless_guards()
             handle = self._native_runtime.create_subscription(topic, depth, count, limit)
             subscription = Subscription(handle, callback, runtime_owner=self)
             self._subscriptions.add(subscription)
@@ -330,6 +355,7 @@ class HermosRuntime:
         with self._lifecycle_lock:
             self._ensure_open()
             _validate_rclpy_node(self._rclpy_node)
+            _require_lossless_guards()
             group = callback_group or self._rclpy_node.default_callback_group
             handle = self._native_runtime.create_typed_subscription(
                 descriptor['ros_type'], topic, depth, limits.max_messages,

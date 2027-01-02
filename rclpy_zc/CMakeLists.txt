@@ -188,6 +188,10 @@ if(BUILD_TESTING)
     APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/test"
     TIMEOUT 60
   )
+  ament_add_pytest_test(test_subscriber_guard_delivery test/subscriber/test_guard_delivery.py
+    APPEND_ENV "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/test"
+    TIMEOUT 120
+  )
   ament_add_gtest(test_subscriber_queue test/subscriber/test_queue.cpp TIMEOUT 60)
   target_include_directories(test_subscriber_queue PRIVATE src)
   target_link_libraries(test_subscriber_queue rclpy_hermos_core)

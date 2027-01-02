@@ -62,7 +62,7 @@ public:
   bool push(ReceivedBuffer buffer);
   /** @brief Pop a wrapper, pinning endpoint resources only after it leaves the queue. */
   std::shared_ptr<LeaseState> take(std::shared_ptr<void> keepalive = {});
-  /** @brief Wait for a wake or retry an unacknowledged guard. Stop returns zero, errors throw. */
+  /** @brief Wait for a newer notification; zero means explicit stop, failures are rethrown. */
   std::uint64_t wait_for_wake(std::uint64_t generation);
   /** @brief Disarm only an empty queue, or notify again after an interrupted drain. */
   void finish_dispatch() noexcept;
@@ -79,8 +79,6 @@ public:
   SubscriberStats stats() const noexcept;
 
 private:
-  void notify_locked() noexcept;
-
   const std::size_t max_count_;
   const std::size_t max_bytes_;
   const std::size_t max_message_bytes_;
@@ -88,7 +86,6 @@ private:
   std::deque<std::shared_ptr<LeaseBufferOwner>> queue_;
   bool accepting_{true};
   bool armed_{false};
-  bool guard_pending_{false};
   bool notifications_stopped_{false};
   std::uint64_t generation_{0};
   std::exception_ptr failure_;
