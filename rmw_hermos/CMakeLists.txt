@@ -6,7 +6,7 @@ find_package(rmw REQUIRED)
 find_package(rcutils REQUIRED)
 # Both the private context layout and the calls made by the concrete plugin
 # are version specific. Review them together before widening the version range.
-set(fastdds_rmw_version 6.2.10)
+set(fastdds_rmw_version 6.2.11)
 find_package(rmw_fastrtps_cpp ${fastdds_rmw_version} EXACT REQUIRED)
 find_package(rmw_fastrtps_shared_cpp ${fastdds_rmw_version} EXACT REQUIRED)
 find_package(tinyxml2_vendor REQUIRED)

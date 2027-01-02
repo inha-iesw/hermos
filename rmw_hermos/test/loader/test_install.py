@@ -68,7 +68,7 @@ def test_install_matches_selector():
     shared = Path(get_package_prefix('rmw_fastrtps_shared_cpp'))
     assert not public_relocations(shared / 'lib/librmw_fastrtps_shared_cpp.so')
     plugin = Path(get_package_prefix('rmw_fastrtps_cpp'))
-    # The only such calls in 6.2.10 are in its init/fini implementations.
+    # The only such calls in 6.2.11 are in its init/fini implementations.
     # rmw_hermos owns those operations and never binds the two entry points.
     assert public_relocations(plugin / 'lib/librmw_fastrtps_cpp.so') <= {
         'rmw_init_options_copy', 'rmw_init_options_fini'}
@@ -88,7 +88,7 @@ def test_incompatible_backend_is_rejected(ros_env, tmp_path, package):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, timeout=15)
     assert result.returncode != 0, result.stdout
-    assert 'requires matching Fast DDS RMW packages 6.2.10' in result.stdout, result.stdout
+    assert 'requires matching Fast DDS RMW packages 6.2.11' in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize('language', ['python', 'cpp'])

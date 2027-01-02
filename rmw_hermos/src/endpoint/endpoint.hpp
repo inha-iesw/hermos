@@ -65,7 +65,7 @@ rmw_ret_t destroy(rmw_node_t * node, T * endpoint, Destroy fn)
   return ret;
 }
 
-// Humble Fast DDS 6.2.10 doesn't implement either allocation lifecycle.
+// Humble Fast DDS 6.2.11 doesn't implement either allocation lifecycle.
 inline rmw_ret_t unsupported_allocation()
 {
   RMW_SET_ERROR_MSG("Fast DDS does not support preallocated publish/take resources");

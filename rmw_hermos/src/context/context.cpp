@@ -90,7 +90,7 @@ rmw_ret_t rmw_init(const rmw_init_options_t * options, rmw_context_t * context)
     return ret;
   }
 
-  // Humble 6.2.10 initializes the participant lazily on the first node.
+  // Humble 6.2.11 initializes the participant lazily on the first node.
   // The public context owns the deep copy. The private view borrows its
   // strings until the last DDS node has released the participant.
   const auto & owned = context->options;

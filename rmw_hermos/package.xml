@@ -9,8 +9,8 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rmw</depend>
   <depend>rcutils</depend>
-  <depend version_eq="6.2.10">rmw_fastrtps_cpp</depend>
-  <depend version_eq="6.2.10">rmw_fastrtps_shared_cpp</depend>
+  <depend version_eq="6.2.11">rmw_fastrtps_cpp</depend>
+  <depend version_eq="6.2.11">rmw_fastrtps_shared_cpp</depend>
   <depend>tinyxml2_vendor</depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>ament_cmake_pytest</test_depend>

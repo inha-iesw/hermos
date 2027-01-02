@@ -11,7 +11,7 @@ ROS 2 Humble에서 일반 `rclpy`와 `rclcpp` 앱이 선택할 수 있는 **DDS 
 ## 설치 및 확인
 
 검증한 환경은 Ubuntu 22.04 aarch64, ROS 2 Humble, `rmw` 6.1.4,
-`rmw_implementation` 2.8.5, `rmw_fastrtps_cpp`와 `rmw_fastrtps_shared_cpp` 6.2.10,
+`rmw_implementation` 2.8.5, `rmw_fastrtps_cpp`와 `rmw_fastrtps_shared_cpp` 6.2.11,
 Fast DDS 2.6.12, `rclpy` 3.3.22, `rclcpp` 16.0.21이다.
 [패키지 의존성](package.xml)을 설치한 환경에서 워크스페이스 루트를 기준으로 실행한다.
 테스트에는 Linux의 `/proc`, `nm`, `readelf`, GTest, pytest와 `tf2_msgs`가 필요하다.
@@ -87,9 +87,9 @@ done
 두 Fast DDS RMW 패키지의 버전을 빌드 시 고정하고, 초기화 시 실제로 로드한 라이브러리 옆의
 패키지 이름과 버전을 대조한다. 같은 버전으로 재포장한 바이너리의 ABI까지 판별하지는 못한다.
 버전을 올릴 때는 컨텍스트 구조, 타입 등록, 공개 심벌과 내부 호출을 다시 대조해야 한다.
-참조한 [Fast DDS RMW 6.2.10](https://github.com/ros2/rmw_fastrtps/tree/6.2.10)은
-Apache-2.0으로 배포된다. 특히 [초기화](https://github.com/ros2/rmw_fastrtps/blob/6.2.10/rmw_fastrtps_cpp/src/rmw_init.cpp)와
-[노드 수명](https://github.com/ros2/rmw_fastrtps/blob/6.2.10/rmw_fastrtps_cpp/src/rmw_node.cpp)에 의존한다.
+참조한 [Fast DDS RMW 6.2.11](https://github.com/ros2/rmw_fastrtps/tree/6.2.11)은
+Apache-2.0으로 배포된다. 특히 [초기화](https://github.com/ros2/rmw_fastrtps/blob/6.2.11/rmw_fastrtps_cpp/src/rmw_init.cpp)와
+[노드 수명](https://github.com/ros2/rmw_fastrtps/blob/6.2.11/rmw_fastrtps_cpp/src/rmw_node.cpp)에 의존한다.
 
 ## 검증 범위
 
@@ -99,13 +99,14 @@ Apache-2.0으로 배포된다. 특히 [초기화](https://github.com/ros2/rmw_fa
 | V-21 | [언어 간 시험](test/integration/test_interop.py)이 Python과 C++ 양쪽에서 두 RMW를 독립적으로 선택한다. 별도 프로세스 사이에서 UInt64, String, Image, 직렬화한 String의 순서와 내용을 양방향으로 비교한다. [직접 시험](test/endpoint/test_message.cpp)은 GID, 원본 수명, 오류 코드와 대여 상태를 확인한다. |
 | V-22 | 그래프, 이름 변경, 도메인 격리, QoS 이벤트, 서비스, 파라미터와 액션의 성공·피드백·취소·결과를 시험한다. [컨텍스트](test/context/test_session.cpp), [대기](test/wait/test_wait.cpp), [종료](test/integration/test_shutdown.py) 시험은 다른 구현의 옵션과 잘못된 핸들 거부, 종료와 재초기화를 확인한다. |
 
-2026-12-24에 위 환경에서 V-20~22의 CTest 4개가 통과했다.
+2026-12-24에 Fast DDS RMW 6.2.10에서 V-20~22의 CTest 4개가 통과했다.
 내부 pytest 31건은 설치 5건, 직접 호출 2건, 통합 24건이다.
 직접 호출 시험은 선택기를 링크하지 않은 C++ 프로그램 두 개를 실행하며
 Fast DDS 15건과 rmw_hermos 21건을 검사했다. 두 프로그램은 ASan·UBSan 빌드에서도 통과했다.
 별도 GCC 커버리지 빌드에서 88개 함수 모두 한 번 이상 호출됐고,
 직접 호출·통합 시험의 파일 열기 추적에서 HERM0S 및 GPU 장치 접근은 0건이었다.
 `BUILD_TESTING=OFF`인 Release 설치에서도 Python String 송수신과 종료를 확인했다.
+2027-01-02에는 Fast DDS RMW 6.2.11로 새로 빌드해 같은 CTest 4개와 내부 pytest 31건을 통과했다.
 
 `bash scripts/verify`가 별도 검증용 설치에서 위 기능 시험과 기존 회귀 시험을 실행한다.
 메모리 검사, 커버리지, 파일 열기 추적과 교대 측정은 별도로 실행했다.
